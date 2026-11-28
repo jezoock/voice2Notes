@@ -1,0 +1,23 @@
+{
+  "name": "voice2notes-app",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.5.0",
+    "dot-stash": "file:./vendor/dot-stash-0.2.0.tgz"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0",
+    "sass": "^1.86.0",
+    "typescript": "~5.8.3",
+    "vite": "^6.3.0"
+  }
+}

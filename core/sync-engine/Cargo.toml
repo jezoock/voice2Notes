@@ -1,0 +1,12 @@
+[package]
+name = "voice2notes-sync-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+voice2notes-git-vault = { path = "../git-vault" }

@@ -1,0 +1,36 @@
+# Rust / Cargo
+/target/
+**/target/
+**/*.rs.bk
+
+# Node / Frontend
+node_modules/
+app/dist/
+.vite/
+*.tsbuildinfo
+
+# Tauri / Android generated artifacts
+app/src-tauri/gen/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# Local test vaults / scratch
+/vault/
+*.db
+*.sqlite
+*.sqlite-journal
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

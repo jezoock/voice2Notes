@@ -1,0 +1,31 @@
+services:
+  freellmapi-backup:
+    image: ghcr.io/tashfeenahmed/freellmapi:latest
+    container_name: voice2notes-freellmapi-backup
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+    # Par défaut lié à 127.0.0.1 (recommandé derrière un reverse proxy HTTPS
+    # ou un tunnel privé comme Tailscale). Ne pas exposer sans TLS sur Internet.
+    ports:
+      - "${HOST_BIND:-127.0.0.1}:${PORT:-3001}:3001"
+    volumes:
+      - freellmapi-backup-data:/app/server/data
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3001/api/ping').then((res) => { if (!res.ok) process.exit(1); }).catch(() => process.exit(1));",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+volumes:
+  freellmapi-backup-data:

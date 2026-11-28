@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+    "core/git-vault",
+    "core/llm-client",
+    "core/note-organizer",
+    "core/sync-engine",
+    "core/workflow-engine",
+]
+exclude = ["app/src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["jezoock"]
+repository = "https://github.com/jezoock/voice2Notes"
+
+[workspace.dependencies]
+async-trait = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
