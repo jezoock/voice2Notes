@@ -8,5 +8,11 @@ license.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
 voice2notes-git-vault = { path = "../git-vault" }
 voice2notes-llm-client = { path = "../llm-client" }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true
