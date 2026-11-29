@@ -133,7 +133,7 @@ impl SemanticIndex {
                 .create_embeddings(&EmbeddingsRequest::new(inputs))
                 .await?;
 
-            for (item, vector) in to_embed.into_iter().zip(resp.embeddings.into_iter()) {
+            for (item, vector) in to_embed.into_iter().zip(resp.embeddings) {
                 self.data.notes.insert(
                     item.path.clone(),
                     IndexedNoteVector {

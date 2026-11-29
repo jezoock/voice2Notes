@@ -37,7 +37,7 @@ pub fn list_workflows(vault: &GitVault) -> Result<Vec<WorkflowDefinition>, Workf
             }
         }
     }
-    workflows.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    workflows.sort_by_key(|a| a.name.to_lowercase());
     Ok(workflows)
 }
 

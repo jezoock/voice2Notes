@@ -231,7 +231,7 @@ fn execute_assistant_tool(
 }
 
 fn shorten_for_tts(text: &str, max_chars: usize) -> String {
-    let cleaned = text.replace('#', "").replace('*', "").replace('`', "");
+    let cleaned = text.replace(['#', '*', '`'], "");
     if cleaned.chars().count() <= max_chars {
         cleaned
     } else {
