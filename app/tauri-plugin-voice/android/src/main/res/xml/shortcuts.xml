@@ -8,6 +8,7 @@
         android:shortcutLongLabel="@string/v2n_shortcut_label">
         <intent
             android:action="com.jezoock.voice2notes.ACTION_TOGGLE_RECORDING"
+            android:targetPackage="com.jezoock.voice2notes"
             android:targetClass="com.jezoock.voice2notes.voice.VoiceShortcutActivity" />
     </shortcut>
 </shortcuts>

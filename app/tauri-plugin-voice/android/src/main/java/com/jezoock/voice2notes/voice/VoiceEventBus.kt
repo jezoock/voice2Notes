@@ -87,6 +87,11 @@ object VoiceEventBus {
             "medium_single" -> longArrayOf(0, 120)
             else -> longArrayOf(0, 50) // short_single
         }
-        vibrator.vibrate(VibrationEffect.createWaveform(timings, -1))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            vibrator.vibrate(VibrationEffect.createWaveform(timings, -1))
+        } else {
+            @Suppress("DEPRECATION")
+            vibrator.vibrate(timings, -1)
+        }
     }
 }
