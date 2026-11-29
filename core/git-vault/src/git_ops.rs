@@ -6,6 +6,7 @@ use git2::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GitAuthor {
@@ -46,8 +47,13 @@ pub struct VaultStatusEntry {
     pub state: FileChangeState,
 }
 
+/// Wrapper thread-safe (`Send + Sync`) autour de `git2::Repository`.
+///
+/// `git2::Repository` est `Send` mais `!Sync` ; l'encapsulation dans un `Mutex`
+/// garantit que [`GitRepo`] et [`crate::GitVault`] peuvent être partagés dans des
+/// futures `Send` (commandes asynchrones Tauri v2, moteur de workflows Phase 2).
 pub struct GitRepo {
-    repo: Repository,
+    repo: Mutex<Repository>,
 }
 
 impl GitRepo {
@@ -61,45 +67,22 @@ impl GitRepo {
             opts.initial_head("main");
             Repository::init_opts(root, &opts)?
         };
-        Ok(Self { repo })
+        Ok(Self {
+            repo: Mutex::new(repo),
+        })
     }
 
     pub fn open(root: &Path) -> Result<Self, VaultError> {
         let repo = Repository::open(root)?;
-        Ok(Self { repo })
+        Ok(Self {
+            repo: Mutex::new(repo),
+        })
     }
 
     /// Retourne les fichiers modifiés / non suivis dans le dépôt local.
     pub fn status(&self) -> Result<Vec<VaultStatusEntry>, VaultError> {
-        let mut opts = StatusOptions::new();
-        opts.include_untracked(true)
-            .recurse_untracked_dirs(true)
-            .renames_head_to_index(true);
-
-        let statuses = self.repo.statuses(Some(&mut opts))?;
-        let mut entries = Vec::with_capacity(statuses.len());
-
-        for entry in statuses.iter() {
-            let Some(path) = entry.path() else {
-                continue;
-            };
-            let st = entry.status();
-            let state = if st.contains(Status::WT_NEW) {
-                FileChangeState::Untracked
-            } else if st.contains(Status::WT_DELETED) || st.contains(Status::INDEX_DELETED) {
-                FileChangeState::Deleted
-            } else if st.contains(Status::INDEX_NEW) {
-                FileChangeState::Added
-            } else {
-                FileChangeState::Modified
-            };
-            entries.push(VaultStatusEntry {
-                relative_path: path.to_string(),
-                state,
-            });
-        }
-
-        Ok(entries)
+        let repo = self.repo.lock().expect("git repo mutex");
+        status_with_repo(&repo)
     }
 
     /// Stage l'ensemble des ajouts, modifications et suppressions puis crée un commit Git.
@@ -110,19 +93,20 @@ impl GitRepo {
         message: &str,
         author: &GitAuthor,
     ) -> Result<Option<GitCommitSummary>, VaultError> {
-        if self.status()?.is_empty() {
+        let repo = self.repo.lock().expect("git repo mutex");
+        if status_with_repo(&repo)?.is_empty() {
             return Ok(None);
         }
 
-        let mut index = self.repo.index()?;
+        let mut index = repo.index()?;
         index.add_all(["."].iter(), IndexAddOption::DEFAULT, None)?;
         index.update_all(["."].iter(), None)?;
         index.write()?;
 
         let tree_id = index.write_tree()?;
-        let tree = self.repo.find_tree(tree_id)?;
+        let tree = repo.find_tree(tree_id)?;
 
-        let parent_commits: Vec<git2::Commit<'_>> = match self.repo.head() {
+        let parent_commits: Vec<git2::Commit<'_>> = match repo.head() {
             Ok(head) => match head.peel_to_commit() {
                 Ok(commit) => {
                     if commit.tree_id() == tree_id {
@@ -137,16 +121,15 @@ impl GitRepo {
         let parent_refs: Vec<&git2::Commit<'_>> = parent_commits.iter().collect();
 
         let sig = Signature::now(&author.name, &author.email)?;
-        let oid = self
-            .repo
-            .commit(Some("HEAD"), &sig, &sig, message, &tree, &parent_refs)?;
-        let commit = self.repo.find_commit(oid)?;
+        let oid = repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &parent_refs)?;
+        let commit = repo.find_commit(oid)?;
         Ok(Some(commit_to_summary(&commit)))
     }
 
     /// Retourne l'historique récent des commits (ordre antichronologique).
     pub fn log(&self, limit: usize) -> Result<Vec<GitCommitSummary>, VaultError> {
-        let mut revwalk = self.repo.revwalk()?;
+        let repo = self.repo.lock().expect("git repo mutex");
+        let mut revwalk = repo.revwalk()?;
         if revwalk.push_head().is_err() {
             return Ok(Vec::new());
         }
@@ -155,7 +138,7 @@ impl GitRepo {
         let mut commits = Vec::new();
         for oid_res in revwalk.take(limit) {
             let oid = oid_res?;
-            let commit = self.repo.find_commit(oid)?;
+            let commit = repo.find_commit(oid)?;
             commits.push(commit_to_summary(&commit));
         }
         Ok(commits)
@@ -167,7 +150,8 @@ impl GitRepo {
         rel_path: &Path,
         limit: usize,
     ) -> Result<Vec<GitCommitSummary>, VaultError> {
-        let mut revwalk = self.repo.revwalk()?;
+        let repo = self.repo.lock().expect("git repo mutex");
+        let mut revwalk = repo.revwalk()?;
         if revwalk.push_head().is_err() {
             return Ok(Vec::new());
         }
@@ -179,7 +163,7 @@ impl GitRepo {
                 break;
             }
             let oid = oid_res?;
-            let commit = self.repo.find_commit(oid)?;
+            let commit = repo.find_commit(oid)?;
             let commit_tree = commit.tree()?;
             let current_blob = commit_tree.get_path(rel_path).ok().map(|e| e.id());
 
@@ -200,8 +184,9 @@ impl GitRepo {
 
     /// Génère le diff unifié d'un commit par rapport à son premier parent.
     pub fn commit_diff(&self, oid_str: &str) -> Result<String, VaultError> {
+        let repo = self.repo.lock().expect("git repo mutex");
         let oid = Oid::from_str(oid_str)?;
-        let commit = self.repo.find_commit(oid)?;
+        let commit = repo.find_commit(oid)?;
         let commit_tree = commit.tree()?;
         let parent_tree = if commit.parent_count() > 0 {
             Some(commit.parent(0)?.tree()?)
@@ -210,7 +195,7 @@ impl GitRepo {
         };
 
         let mut diff_opts = DiffOptions::new();
-        let diff = self.repo.diff_tree_to_tree(
+        let diff = repo.diff_tree_to_tree(
             parent_tree.as_ref(),
             Some(&commit_tree),
             Some(&mut diff_opts),
@@ -236,17 +221,50 @@ impl GitRepo {
         rel_path: &Path,
         oid_str: &str,
     ) -> Result<String, VaultError> {
+        let repo = self.repo.lock().expect("git repo mutex");
         let oid = Oid::from_str(oid_str)?;
-        let commit = self.repo.find_commit(oid)?;
+        let commit = repo.find_commit(oid)?;
         let tree = commit.tree()?;
         let entry = tree
             .get_path(rel_path)
             .map_err(|_| VaultError::NotFound(rel_path.display().to_string()))?;
-        let blob = self.repo.find_blob(entry.id())?;
+        let blob = repo.find_blob(entry.id())?;
         let text = std::str::from_utf8(blob.content())
             .map_err(|e| VaultError::InvalidUtf8(e.to_string()))?;
         Ok(text.to_string())
     }
+}
+
+fn status_with_repo(repo: &Repository) -> Result<Vec<VaultStatusEntry>, VaultError> {
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .renames_head_to_index(true);
+
+    let statuses = repo.statuses(Some(&mut opts))?;
+    let mut entries = Vec::with_capacity(statuses.len());
+
+    for entry in statuses.iter() {
+        let Some(path) = entry.path() else {
+            continue;
+        };
+        let st = entry.status();
+        let state = if st.contains(Status::WT_NEW) {
+            FileChangeState::Untracked
+        } else if st.contains(Status::WT_DELETED) || st.contains(Status::INDEX_DELETED) {
+            FileChangeState::Deleted
+        } else if st.contains(Status::INDEX_NEW) {
+            FileChangeState::Added
+        } else {
+            FileChangeState::Modified
+        };
+        entries.push(VaultStatusEntry {
+            relative_path: path.to_string(),
+            state,
+        });
+    }
+
+    Ok(entries)
 }
 
 fn commit_to_summary(commit: &git2::Commit<'_>) -> GitCommitSummary {

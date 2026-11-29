@@ -462,6 +462,12 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
+    fn git_vault_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<GitVault>();
+    }
+
+    #[test]
     fn full_crud_git_history_restore_and_search_lifecycle() {
         let tmp = TempDir::new().unwrap();
         let vault = GitVault::init_or_open(tmp.path(), GitAuthor::default()).unwrap();
