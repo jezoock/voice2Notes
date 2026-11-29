@@ -80,9 +80,9 @@ impl LlmUsageStore {
         let entry = entry_for(&mut guard, endpoint, model);
         entry.requests += 1;
         if let Some(u) = usage {
-            let prompt = u64::from(u.prompt_tokens);
-            let completion = u64::from(u.completion_tokens);
-            let total = u64::from(u.total_tokens).max(prompt + completion);
+            let prompt = u64::from(u.prompt_tokens.unwrap_or(0));
+            let completion = u64::from(u.completion_tokens.unwrap_or(0));
+            let total = u64::from(u.total_tokens.unwrap_or(0)).max(prompt + completion);
             entry.prompt_tokens += prompt;
             entry.completion_tokens += completion;
             entry.total_tokens += total;
@@ -248,9 +248,9 @@ mod tests {
             EndpointSource::PrimaryLocal,
             "gemini-2.5-flash",
             Some(&TokenUsage {
-                prompt_tokens: 120,
-                completion_tokens: 80,
-                total_tokens: 200,
+                prompt_tokens: Some(120),
+                completion_tokens: Some(80),
+                total_tokens: Some(200),
             }),
         );
         store.record_error(EndpointSource::PrimaryLocal, "gemini-2.5-flash", true);
@@ -259,9 +259,9 @@ mod tests {
             EndpointSource::BackupServer,
             "llama-3.3-70b",
             Some(&TokenUsage {
-                prompt_tokens: 300,
-                completion_tokens: 150,
-                total_tokens: 450,
+                prompt_tokens: Some(300),
+                completion_tokens: Some(150),
+                total_tokens: Some(450),
             }),
         );
         store.record_transcription_success(EndpointSource::PrimaryLocal, "whisper-large-v3", 12345);
