@@ -34,6 +34,12 @@ class OpenShortcutSettingsArgs {
     var target: String = "assistant"
 }
 
+@InvokeArg
+class SpeakTextArgs {
+    var text: String = ""
+    var language: String = "fr"
+}
+
 @TauriPlugin(
     permissions = [
         Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = "microphone")
@@ -42,6 +48,7 @@ class OpenShortcutSettingsArgs {
 class VoiceRecorderPlugin(private val activity: Activity) : Plugin(activity), VoiceEventListener {
 
     private var pendingStartArgs: StartListeningArgs? = null
+    private var ttsEngine: android.speech.tts.TextToSpeech? = null
 
     override fun load(webView: android.webkit.WebView) {
         super.load(webView)
@@ -94,7 +101,7 @@ class VoiceRecorderPlugin(private val activity: Activity) : Plugin(activity), Vo
     fun triggerHaptic(invoke: Invoke) {
         val args = invoke.parseArgs(HapticArgs::class.java)
         VoiceEventBus.playHaptic(activity, args.cue)
-        invoke.resolve(JSObject().put("ok", true))
+        invoke.resolve(JSObject().apply { put("ok", true) })
     }
 
     @Command
@@ -117,7 +124,7 @@ class VoiceRecorderPlugin(private val activity: Activity) : Plugin(activity), Vo
         }
         try {
             activity.startActivity(intent)
-            invoke.resolve(JSObject().put("ok", true))
+            invoke.resolve(JSObject().apply { put("ok", true) })
         } catch (err: Throwable) {
             invoke.reject("Impossible d'ouvrir les paramètres Android : ${err.message}")
         }
@@ -125,18 +132,22 @@ class VoiceRecorderPlugin(private val activity: Activity) : Plugin(activity), Vo
 
     @Command
     fun speakText(invoke: Invoke) {
-        val text = invoke.getArgs().getString("text")?.trim().orEmpty()
-        val lang = invoke.getArgs().getString("language") ?: "fr"
+        val args = invoke.parseArgs(SpeakTextArgs::class.java)
+        val text = args.text.trim()
         if (text.isEmpty()) {
-            invoke.resolve(JSObject().put("ok", false))
+            invoke.resolve(JSObject().apply { put("ok", false) })
             return
         }
-        val locale = if (lang.lowercase().startsWith("en")) java.util.Locale.ENGLISH else java.util.Locale.FRENCH
-        var ttsRef: android.speech.tts.TextToSpeech? = null
-        ttsRef = android.speech.tts.TextToSpeech(activity.applicationContext) { status ->
+        val locale = if (args.language.lowercase().startsWith("en")) {
+            java.util.Locale.ENGLISH
+        } else {
+            java.util.Locale.FRENCH
+        }
+        ttsEngine?.shutdown()
+        ttsEngine = android.speech.tts.TextToSpeech(activity.applicationContext) { status ->
             if (status == android.speech.tts.TextToSpeech.SUCCESS) {
-                ttsRef?.language = locale
-                ttsRef?.speak(
+                ttsEngine?.language = locale
+                ttsEngine?.speak(
                     text,
                     android.speech.tts.TextToSpeech.QUEUE_FLUSH,
                     null,
@@ -144,7 +155,7 @@ class VoiceRecorderPlugin(private val activity: Activity) : Plugin(activity), Vo
                 )
             }
         }
-        invoke.resolve(JSObject().put("ok", true))
+        invoke.resolve(JSObject().apply { put("ok", true) })
     }
 
     override fun onUtterance(text: String, isFinal: Boolean) {
