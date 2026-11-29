@@ -1,0 +1,9 @@
+[default]
+description = "Autorisations par défaut du plugin dictaphone natif voice2Notes"
+permissions = [
+  "allow-start-listening",
+  "allow-stop-listening",
+  "allow-trigger-haptic",
+  "allow-get-recorder-status",
+  "allow-open-shortcut-settings",
+]

@@ -6,7 +6,7 @@ import { listen } from '@tauri-apps/api/event';
 import {
   approveProposal,
   feedDictationUtterance,
-  finishAndOrganizeSession,
+  finishAndOrganizeWithAudio,
   getAppStatus,
   getConfig,
   isTauriRuntime,
@@ -29,6 +29,14 @@ import {
   vaultSearch,
   vaultUpdateNote,
 } from './services/tauri-bridge';
+import {
+  getNativeRecorderStatus,
+  openAndroidShortcutSettings,
+  startNativeListening,
+  stopNativeListening,
+  subscribeNativeVoiceEvents,
+  triggerNativeHaptic,
+} from './services/voice-native';
 import type {
   AppConfig,
   AppStatus,
@@ -227,15 +235,34 @@ async function loadProposals(): Promise<void> {
   render();
 }
 
+let nativeVoiceSupported = false;
+
 async function handleToggleRecord(): Promise<void> {
   if (state.session?.status === 'recording') {
     stopBrowserSpeech();
-    await handleFinishAndOrganize();
+    let audioPath: string | null = null;
+    if (nativeVoiceSupported) {
+      const stopRes = await stopNativeListening();
+      audioPath = stopRes.audioFilePath;
+    }
+    await handleFinishAndOrganize(audioPath);
     return;
   }
   state.dictaphoneError = null;
   state.session = await startDictationSession();
-  startBrowserSpeech();
+  if (nativeVoiceSupported) {
+    try {
+      await startNativeListening(
+        state.config?.voice.language ?? 'fr',
+        state.config?.voice.wake_word ?? 'Application',
+        true,
+      );
+    } catch (err) {
+      state.dictaphoneError = String(err);
+    }
+  } else {
+    startBrowserSpeech();
+  }
   render();
   showToast('Mode dictaphone démarré');
 }
@@ -246,6 +273,7 @@ async function handleFeedUtterance(text: string): Promise<void> {
   state.session = step.session;
 
   if (step.event.event === 'command_accepted') {
+    void triggerNativeHaptic(step.event.haptic);
     const cmd = step.event.command;
     if (cmd.type === 'set_theme') {
       showToast(`Commande : thème « ${cmd.value} »`);
@@ -257,20 +285,25 @@ async function handleFeedUtterance(text: string): Promise<void> {
       stopBrowserSpeech();
       showToast('Dictée en pause');
     } else if (cmd.type === 'resume') {
-      startBrowserSpeech();
+      if (!nativeVoiceSupported) startBrowserSpeech();
       showToast('Dictée reprise');
     } else if (cmd.type === 'stop_and_process') {
       stopBrowserSpeech();
+      let audioPath: string | null = null;
+      if (nativeVoiceSupported) {
+        const stopRes = await stopNativeListening();
+        audioPath = stopRes.audioFilePath;
+      }
       render();
-      await handleFinishAndOrganize();
+      await handleFinishAndOrganize(audioPath);
       return;
     }
   }
   render();
 }
 
-async function handleFinishAndOrganize(): Promise<void> {
-  if (!state.session || state.session.segments.length === 0) {
+async function handleFinishAndOrganize(audioFilePath: string | null = null): Promise<void> {
+  if (!state.session || (state.session.segments.length === 0 && !audioFilePath)) {
     state.session = null;
     stopBrowserSpeech();
     render();
@@ -283,7 +316,7 @@ async function handleFinishAndOrganize(): Promise<void> {
   render();
 
   try {
-    const res = await finishAndOrganizeSession();
+    const res = await finishAndOrganizeWithAudio(audioFilePath, Boolean(audioFilePath));
     state.session = null;
     if (res.outcome.outcome === 'proposal_ready') {
       await loadProposals();
@@ -332,7 +365,7 @@ function renderActiveViewMarkup(): string {
         analyzing: state.analyzing,
         wakeWord: state.config?.voice.wake_word ?? 'Application',
         status: state.status,
-        speechApiSupported: getSpeechCtor() !== null,
+        speechApiSupported: nativeVoiceSupported || getSpeechCtor() !== null,
         lastError: state.dictaphoneError,
       });
     case 'proposals':
@@ -626,6 +659,15 @@ function bindActiveViewEvents(mainEl: HTMLElement): void {
                 render();
               });
           },
+          onOpenShortcutSettings: (target) => {
+            void openAndroidShortcutSettings(target)
+              .then((opened) => {
+                if (!opened) {
+                  showToast('Réglages raccourcis disponibles uniquement sur Android');
+                }
+              })
+              .catch((err) => showToast(`Impossible d'ouvrir les réglages : ${String(err)}`));
+          },
         },
       );
       break;
@@ -724,20 +766,39 @@ function render(): void {
 }
 
 async function bootstrap(): Promise<void> {
-  const [status, config, proposals, entries] = await Promise.all([
+  const [status, config, proposals, entries, nativeStatus] = await Promise.all([
     getAppStatus(),
     getConfig(),
     listPendingProposals(),
     vaultListDir(null),
+    getNativeRecorderStatus(),
   ]);
   state.status = status;
   state.config = config;
   state.proposals = proposals;
   state.entries = entries;
+  nativeVoiceSupported = nativeStatus.platformSupported;
 
   if (isTauriRuntime()) {
     await listen<string>('voice2notes://utterance', (event) => {
       if (event.payload) void handleFeedUtterance(event.payload);
+    });
+    await subscribeNativeVoiceEvents({
+      onUtterance: (ev) => {
+        if (ev.isFinal && ev.text) {
+          void handleFeedUtterance(ev.text);
+        }
+      },
+      onStateChanged: (ev) => {
+        if (ev.listening && !state.session) {
+          void startDictationSession().then((s) => {
+            state.session = s;
+            render();
+          });
+        } else if (!ev.listening && state.session?.status === 'recording') {
+          void handleFinishAndOrganize(ev.audioFilePath);
+        }
+      },
     });
   }
 

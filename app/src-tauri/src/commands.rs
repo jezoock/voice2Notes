@@ -159,7 +159,16 @@ pub fn feed_dictation_utterance(
 pub async fn finish_and_organize_session(
     state: State<'_, AppState>,
 ) -> Result<FinishSessionResponse, String> {
-    let session = {
+    finish_and_organize_with_audio(state, None, false).await
+}
+
+#[tauri::command]
+pub async fn finish_and_organize_with_audio(
+    state: State<'_, AppState>,
+    audio_file_path: Option<String>,
+    use_high_accuracy_stt: bool,
+) -> Result<FinishSessionResponse, String> {
+    let mut session = {
         let mut guard = state.active_session.lock().expect("session mutex");
         guard
             .take()
@@ -169,6 +178,27 @@ pub async fn finish_and_organize_session(
     let cfg = state.current_config();
     let vault = state.open_vault()?;
     let router = state.build_router()?;
+
+    if let Some(audio_path) = audio_file_path.as_deref() {
+        if use_high_accuracy_stt {
+            if let Ok(bytes) = std::fs::read(audio_path) {
+                if !bytes.is_empty() {
+                    let mut stt_req = voice2notes_llm_client::AudioTranscriptionRequest::new(
+                        bytes,
+                        "voice2notes_capture.m4a",
+                        "audio/mp4",
+                    );
+                    stt_req.language = Some(cfg.voice.language.clone());
+                    if let Ok(stt_resp) = router.transcribe_audio(&stt_req).await {
+                        session.apply_high_accuracy_transcript(&stt_resp.text);
+                    }
+                }
+            }
+        }
+        // Libère immédiatement le fichier audio temporaire pour minimiser l'espace occupé.
+        let _ = std::fs::remove_file(audio_path);
+    }
+
     let agent = NoteOrganizerAgent::new(&router, cfg.agent);
 
     let outcome = agent

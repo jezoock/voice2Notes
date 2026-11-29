@@ -4,6 +4,7 @@
   "description": "Capacités par défaut de l'application voice2Notes",
   "windows": ["main"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "voice:default"
   ]
 }

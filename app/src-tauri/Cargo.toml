@@ -17,6 +17,7 @@ tauri-build = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
+tauri-plugin-voice = { path = "../tauri-plugin-voice" }
 voice2notes-git-vault = { path = "../../core/git-vault" }
 voice2notes-llm-client = { path = "../../core/llm-client" }
 voice2notes-note-organizer = { path = "../../core/note-organizer" }

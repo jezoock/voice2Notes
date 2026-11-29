@@ -7,6 +7,7 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_voice::init())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -25,6 +26,7 @@ pub fn run() {
             commands::start_dictation_session,
             commands::feed_dictation_utterance,
             commands::finish_and_organize_session,
+            commands::finish_and_organize_with_audio,
             commands::process_inbox_drafts,
             commands::list_pending_proposals,
             commands::preview_edited_proposal,

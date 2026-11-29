@@ -11,6 +11,7 @@ export interface SettingsViewState {
 export interface SettingsHandlers {
   onSave: (config: AppConfig) => void;
   onProbe: () => void;
+  onOpenShortcutSettings: (target: 'assistant' | 'accessibility' | 'app_details') => void;
 }
 
 function renderDiagnostic(label: string, diag: InstanceDiagnostic): string {
@@ -159,6 +160,29 @@ export function renderSettingsView(state: SettingsViewState): string {
           </div>
         </ds-panel>
 
+        <ds-panel type="collapsible">
+          <span slot="title">Raccourcis matériels Android (Dictaphone écran éteint)</span>
+          <div class="v2n-stack">
+            <p class="v2n-muted">
+              Choisis ton déclencheur rapide : Assistant par défaut (appui long Power),
+              double appui Power (Samsung Touche latérale / Pixel Quick Tap via
+              <code>com.jezoock.voice2notes.ACTION_TOGGLE_RECORDING</code>), tuile rapide,
+              widget 1×1, ou appui simultané Volume + / Volume −.
+            </p>
+            <div class="v2n-actions-row">
+              <button type="button" class="v2n-icon-btn" data-shortcut-target="assistant">
+                <span>Assistant par défaut (Power)</span>
+              </button>
+              <button type="button" class="v2n-icon-btn" data-shortcut-target="accessibility">
+                <span>Accessibilité (Volume +/−)</span>
+              </button>
+              <button type="button" class="v2n-icon-btn" data-shortcut-target="app_details">
+                <span>Permissions app</span>
+              </button>
+            </div>
+          </div>
+        </ds-panel>
+
         <div class="v2n-actions-row">
           <button type="submit" class="v2n-icon-btn v2n-icon-btn--primary" ${state.saving ? 'disabled' : ''}>
             <ds-icon type="ok"></ds-icon>
@@ -177,6 +201,13 @@ export function bindSettingsEvents(
 ): void {
   container.querySelector<HTMLButtonElement>('#v2n-probe-llm')?.addEventListener('click', () => {
     handlers.onProbe();
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-shortcut-target]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.shortcutTarget as 'assistant' | 'accessibility' | 'app_details' | undefined;
+      if (target) handlers.onOpenShortcutSettings(target);
+    });
   });
 
   container.querySelector<HTMLFormElement>('#v2n-settings-form')?.addEventListener('submit', (ev) => {
