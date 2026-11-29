@@ -4,8 +4,9 @@ use crate::config::{
 };
 use crate::types::{
     AudioTranscriptionRequest, AudioTranscriptionResponse, CatalogModelEntry,
-    ChatCompletionRequest, ChatCompletionResponse, ModelExecutionStatus, ModelListResponse,
-    RoutedCompletion,
+    ChatCompletionRequest, ChatCompletionResponse, EmbeddingsRequest, EmbeddingsResponse,
+    ModelExecutionStatus, ModelListResponse, RoutedCompletion, TextToSpeechRequest,
+    TextToSpeechResponse,
 };
 use reqwest::multipart::{Form, Part};
 use reqwest::{Client, StatusCode};
@@ -382,6 +383,206 @@ impl FreeLlmRouter {
         }
 
         Err(LlmError::OfflineOrExhausted)
+    }
+
+    /// Calcule des vecteurs d'embeddings via `POST /v1/embeddings` avec failover Primaire → Backup.
+    pub async fn create_embeddings(
+        &self,
+        request: &EmbeddingsRequest,
+    ) -> Result<EmbeddingsResponse, LlmError> {
+        let primary = &self.config.primary_local;
+        let cooldown = Duration::from_secs(self.config.primary_cooldown_secs);
+
+        if primary.enabled && !self.breaker.is_open() {
+            match self
+                .send_embeddings(primary, EndpointSource::PrimaryLocal, request)
+                .await
+            {
+                Ok(resp) => return Ok(resp),
+                Err(LlmError::UpstreamHttp { status, body, .. })
+                    if should_failover_http(
+                        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                        &body,
+                    ) =>
+                {
+                    self.breaker.trip(cooldown);
+                }
+                Err(LlmError::Network(_)) => {
+                    self.breaker.trip(cooldown);
+                }
+                Err(other) => return Err(other),
+            }
+        }
+
+        if let Some(backup) = self.config.backup_server.as_ref().filter(|b| b.enabled) {
+            match self
+                .send_embeddings(backup, EndpointSource::BackupServer, request)
+                .await
+            {
+                Ok(resp) => return Ok(resp),
+                Err(LlmError::UpstreamHttp { status, body, .. })
+                    if should_failover_http(
+                        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                        &body,
+                    ) =>
+                {
+                    return Err(LlmError::OfflineOrExhausted);
+                }
+                Err(LlmError::Network(_)) => return Err(LlmError::OfflineOrExhausted),
+                Err(other) => return Err(other),
+            }
+        }
+
+        Err(LlmError::OfflineOrExhausted)
+    }
+
+    /// Synthétise une réponse vocale via `POST /v1/audio/speech` avec failover Primaire → Backup.
+    pub async fn text_to_speech(
+        &self,
+        request: &TextToSpeechRequest,
+    ) -> Result<TextToSpeechResponse, LlmError> {
+        let primary = &self.config.primary_local;
+        let cooldown = Duration::from_secs(self.config.primary_cooldown_secs);
+
+        if primary.enabled && !self.breaker.is_open() {
+            match self
+                .send_tts(primary, EndpointSource::PrimaryLocal, request)
+                .await
+            {
+                Ok(resp) => return Ok(resp),
+                Err(LlmError::UpstreamHttp { status, body, .. })
+                    if should_failover_http(
+                        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                        &body,
+                    ) =>
+                {
+                    self.breaker.trip(cooldown);
+                }
+                Err(LlmError::Network(_)) => {
+                    self.breaker.trip(cooldown);
+                }
+                Err(other) => return Err(other),
+            }
+        }
+
+        if let Some(backup) = self.config.backup_server.as_ref().filter(|b| b.enabled) {
+            match self
+                .send_tts(backup, EndpointSource::BackupServer, request)
+                .await
+            {
+                Ok(resp) => return Ok(resp),
+                Err(LlmError::UpstreamHttp { status, body, .. })
+                    if should_failover_http(
+                        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                        &body,
+                    ) =>
+                {
+                    return Err(LlmError::OfflineOrExhausted);
+                }
+                Err(LlmError::Network(_)) => return Err(LlmError::OfflineOrExhausted),
+                Err(other) => return Err(other),
+            }
+        }
+
+        Err(LlmError::OfflineOrExhausted)
+    }
+
+    async fn send_embeddings(
+        &self,
+        instance: &FreeLlmInstanceConfig,
+        source_kind: EndpointSource,
+        request: &EmbeddingsRequest,
+    ) -> Result<EmbeddingsResponse, LlmError> {
+        #[derive(Deserialize)]
+        struct RawEmbedRow {
+            embedding: Vec<f32>,
+        }
+        #[derive(Deserialize)]
+        struct RawEmbedResp {
+            data: Vec<RawEmbedRow>,
+        }
+
+        let url = format!("{}/embeddings", instance.normalized_base_url());
+        let mut req = self
+            .http
+            .post(url)
+            .timeout(Duration::from_millis(instance.timeout_ms.max(15_000)))
+            .json(request);
+        if !instance.api_key.is_empty() {
+            req = req.bearer_auth(&instance.api_key);
+        }
+
+        let resp = req.send().await?;
+        let status = resp.status();
+        let routed_via = resp
+            .headers()
+            .get("x-routed-via")
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string);
+
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(LlmError::UpstreamHttp {
+                source_kind,
+                status: status.as_u16(),
+                body,
+            });
+        }
+
+        let parsed = resp.json::<RawEmbedResp>().await?;
+        Ok(EmbeddingsResponse {
+            embeddings: parsed.data.into_iter().map(|r| r.embedding).collect(),
+            source: source_kind,
+            routed_via,
+        })
+    }
+
+    async fn send_tts(
+        &self,
+        instance: &FreeLlmInstanceConfig,
+        source_kind: EndpointSource,
+        request: &TextToSpeechRequest,
+    ) -> Result<TextToSpeechResponse, LlmError> {
+        let url = format!("{}/audio/speech", instance.normalized_base_url());
+        let mut req = self
+            .http
+            .post(url)
+            .timeout(Duration::from_millis(instance.timeout_ms.max(20_000)))
+            .json(request);
+        if !instance.api_key.is_empty() {
+            req = req.bearer_auth(&instance.api_key);
+        }
+
+        let resp = req.send().await?;
+        let status = resp.status();
+        let routed_via = resp
+            .headers()
+            .get("x-routed-via")
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string);
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("audio/mpeg")
+            .to_string();
+
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(LlmError::UpstreamHttp {
+                source_kind,
+                status: status.as_u16(),
+                body,
+            });
+        }
+
+        let audio_bytes = resp.bytes().await?.to_vec();
+        Ok(TextToSpeechResponse {
+            audio_bytes,
+            content_type,
+            source: source_kind,
+            routed_via,
+        })
     }
 
     async fn send_chat(

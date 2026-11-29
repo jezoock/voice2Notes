@@ -3,19 +3,28 @@ import type {
   AppConfig,
   AppStatus,
   ApplyProposalReport,
+  AssistantReply,
   ClassificationProposal,
+  ConflictDetail,
+  ConflictResolution,
   DictationSession,
   FinishSessionResponse,
   GitCommitSummary,
   LlmProbeReport,
+  MultiSyncReport,
   NoteDocument,
   NoteFrontmatter,
   PendingProposalBundle,
   ProposalPreview,
   SearchHit,
   SearchQuery,
+  SemanticIndexReport,
+  SemanticSearchHit,
   UtteranceStepResponse,
   VaultEntry,
+  WorkflowCatalogResponse,
+  WorkflowDefinition,
+  WorkflowRunReport,
 } from '../types';
 
 export function isTauriRuntime(): boolean {
@@ -568,4 +577,152 @@ export async function vaultRestoreNote(
     return invoke<GitCommitSummary | null>('vault_restore_note', { relPath, commitOid });
   }
   return null;
+}
+
+const demoWorkflows: WorkflowDefinition[] = [];
+const demoTemplates: WorkflowDefinition[] = [
+  {
+    id: 'briefing-tasks',
+    name: 'Synthèse vocale des tâches en cours',
+    enabled: true,
+    trigger: { type: 'voice_command', phrase_pattern: 'résume mes tâches' },
+    steps: [
+      { id: 'tasks', depends_on: [], action: { kind: 'list_pending_tasks', theme_filter: null } },
+      {
+        id: 'summary',
+        depends_on: ['tasks'],
+        action: {
+          kind: 'llm_prompt',
+          model: 'auto:fast',
+          prompt_template: 'Résume ces tâches : {{tasks.output}}',
+        },
+      },
+      { id: 'speak', depends_on: ['summary'], action: { kind: 'speak_tts', text_template: '{{summary.output}}' } },
+    ],
+  },
+];
+
+export async function syncNow(): Promise<MultiSyncReport> {
+  if (isTauriRuntime()) {
+    return invoke<MultiSyncReport>('sync_now');
+  }
+  return {
+    primary: {
+      backend: 'git_remote',
+      pulled_files: 0,
+      pushed_files: 0,
+      conflicts: [],
+      synced_at: new Date().toISOString(),
+    },
+    backups: [],
+    warnings: [],
+  };
+}
+
+export async function syncListConflicts(): Promise<ConflictDetail[]> {
+  if (isTauriRuntime()) {
+    return invoke<ConflictDetail[]>('sync_list_conflicts');
+  }
+  return [];
+}
+
+export async function syncResolveConflict(
+  conflictCopyPath: string,
+  resolution: ConflictResolution,
+): Promise<GitCommitSummary | null> {
+  if (isTauriRuntime()) {
+    return invoke<GitCommitSummary | null>('sync_resolve_conflict', {
+      conflictCopyPath,
+      resolution,
+    });
+  }
+  return null;
+}
+
+export async function syncAiMergeConflict(conflictCopyPath: string): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>('sync_ai_merge_conflict', { conflictCopyPath });
+  }
+  return `# Fusion proposée pour ${conflictCopyPath}`;
+}
+
+export async function workflowList(): Promise<WorkflowCatalogResponse> {
+  if (isTauriRuntime()) {
+    return invoke<WorkflowCatalogResponse>('workflow_list');
+  }
+  return { saved: structuredClone(demoWorkflows), templates: structuredClone(demoTemplates) };
+}
+
+export async function workflowSave(workflow: WorkflowDefinition): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>('workflow_save', { workflow });
+  }
+  const idx = demoWorkflows.findIndex((w) => w.id === workflow.id);
+  if (idx >= 0) demoWorkflows[idx] = structuredClone(workflow);
+  else demoWorkflows.push(structuredClone(workflow));
+  return `.voice2notes/workflows/${workflow.id}.json`;
+}
+
+export async function workflowDelete(id: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('workflow_delete', { id });
+    return;
+  }
+  const idx = demoWorkflows.findIndex((w) => w.id === id);
+  if (idx >= 0) demoWorkflows.splice(idx, 1);
+}
+
+export async function workflowRun(
+  workflowId: string,
+  input: string,
+): Promise<WorkflowRunReport> {
+  if (isTauriRuntime()) {
+    return invoke<WorkflowRunReport>('workflow_run', { workflowId, input });
+  }
+  const wf = demoWorkflows.find((w) => w.id === workflowId);
+  return {
+    workflow_id: workflowId,
+    workflow_name: wf?.name ?? workflowId,
+    succeeded: true,
+    steps: [{ step_id: 'demo', output: 'Exécution démo OK' }],
+    spoken_responses: ['Workflow exécuté avec succès en mode aperçu.'],
+    notifications: [],
+    error: null,
+  };
+}
+
+export async function assistantAsk(question: string): Promise<AssistantReply> {
+  if (isTauriRuntime()) {
+    return invoke<AssistantReply>('assistant_ask', { question });
+  }
+  return {
+    answer_text: `Aperçu assistant pour « ${question} » : consultez Theme-A/projet-alpha.md.`,
+    spoken_summary: `Voici le résultat pour ${question}.`,
+    source_endpoint: 'primary_local',
+    routed_via: 'demo/gemini-2.5-flash',
+    referenced_paths: ['Theme-A/projet-alpha.md'],
+    triggered_workflow_id: null,
+  };
+}
+
+export async function semanticReindex(): Promise<SemanticIndexReport> {
+  if (isTauriRuntime()) {
+    return invoke<SemanticIndexReport>('semantic_reindex');
+  }
+  return { total_indexed: demoNotes.size, updated_count: demoNotes.size };
+}
+
+export async function semanticSearch(
+  query: string,
+  limit = 8,
+): Promise<SemanticSearchHit[]> {
+  if (isTauriRuntime()) {
+    return invoke<SemanticSearchHit[]>('semantic_search', { query, limit });
+  }
+  return [...demoNotes.values()].slice(0, limit).map((d) => ({
+    relative_path: d.relative_path,
+    title: d.frontmatter?.title ?? d.relative_path,
+    snippet: d.body.split('\n')[0] ?? '',
+    similarity: 0.92,
+  }));
 }

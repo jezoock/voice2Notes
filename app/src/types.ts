@@ -52,6 +52,7 @@ export interface GitRemoteConfig {
   remote_url: string;
   branch: string;
   auto_push: boolean;
+  auth_token?: string | null;
 }
 
 export interface BackupTargetConfig {
@@ -59,6 +60,8 @@ export interface BackupTargetConfig {
   endpoint: string;
   remote_dir: string;
   enabled: boolean;
+  username?: string | null;
+  secret?: string | null;
 }
 
 export interface SyncConfig {
@@ -257,4 +260,120 @@ export interface SearchHit {
   tags: string[];
   snippet: string;
   score: number;
+}
+
+export interface SyncConflict {
+  relative_path: string;
+  conflict_copy_path: string;
+}
+
+export interface SyncReport {
+  backend: SyncBackendKind;
+  pulled_files: number;
+  pushed_files: number;
+  conflicts: SyncConflict[];
+  synced_at: string;
+}
+
+export interface MultiSyncReport {
+  primary: SyncReport | null;
+  backups: SyncReport[];
+  warnings: string[];
+}
+
+export interface ConflictDetail {
+  relative_path: string;
+  conflict_copy_path: string;
+  local_content: string;
+  remote_content: string;
+}
+
+export type ConflictResolution =
+  | { strategy: 'keep_local' }
+  | { strategy: 'keep_remote' }
+  | { strategy: 'replace_with_merged'; merged_markdown: string };
+
+export type WorkflowTrigger =
+  | { type: 'voice_command'; phrase_pattern: string }
+  | { type: 'note_created'; theme_filter: string | null }
+  | { type: 'manual' };
+
+export type WorkflowActionKind =
+  | { kind: 'search_vault'; query_template: string; theme_filter?: string | null }
+  | { kind: 'list_pending_tasks'; theme_filter?: string | null }
+  | { kind: 'append_note'; relative_path: string; template: string }
+  | {
+      kind: 'llm_prompt';
+      model: string;
+      system_prompt?: string | null;
+      prompt_template: string;
+    }
+  | { kind: 'speak_tts'; text_template: string }
+  | { kind: 'android_notify'; title: string; body_template: string }
+  | {
+      kind: 'http_webhook';
+      url: string;
+      method: string;
+      body_template?: string | null;
+      headers?: Record<string, string>;
+    };
+
+export interface WorkflowStep {
+  id: string;
+  depends_on: string[];
+  action: WorkflowActionKind;
+}
+
+export interface WorkflowDefinition {
+  id: string;
+  name: string;
+  enabled: boolean;
+  trigger: WorkflowTrigger;
+  steps: WorkflowStep[];
+}
+
+export interface WorkflowCatalogResponse {
+  saved: WorkflowDefinition[];
+  templates: WorkflowDefinition[];
+}
+
+export interface StepExecutionResult {
+  step_id: string;
+  output: string;
+}
+
+export interface NotificationEffect {
+  title: string;
+  body: string;
+}
+
+export interface WorkflowRunReport {
+  workflow_id: string;
+  workflow_name: string;
+  succeeded: boolean;
+  steps: StepExecutionResult[];
+  spoken_responses: string[];
+  notifications: NotificationEffect[];
+  error: string | null;
+}
+
+export interface AssistantReply {
+  answer_text: string;
+  spoken_summary: string;
+  source_endpoint: EndpointSource | null;
+  routed_via: string | null;
+  referenced_paths: string[];
+  triggered_workflow_id: string | null;
+}
+
+export interface SemanticIndexReport {
+  total_indexed: number;
+  updated_count: number;
+}
+
+export interface SemanticSearchHit {
+  relative_path: string;
+  title: string;
+  snippet: string;
+  similarity: number;
 }

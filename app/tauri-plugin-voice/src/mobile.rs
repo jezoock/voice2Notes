@@ -61,4 +61,13 @@ impl<R: Runtime> Voice<R> {
             .run_mobile_plugin("openShortcutSettings", payload)
             .map_err(Into::into)
     }
+
+    pub fn speak_text(
+        &self,
+        payload: crate::models::SpeakTextRequest,
+    ) -> crate::Result<AckResponse> {
+        self.0
+            .run_mobile_plugin("speakText", payload)
+            .map_err(Into::into)
+    }
 }

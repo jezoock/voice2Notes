@@ -4,11 +4,54 @@ mod state;
 use state::AppState;
 use tauri::Manager;
 
+#[cfg(desktop)]
+use tauri::Emitter;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_voice::init())
-        .setup(|app| {
+    let mut builder = tauri::Builder::default().plugin(tauri_plugin_voice::init());
+
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_global_shortcut::{
+            Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
+        };
+
+        let toggle_shortcut =
+            Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Space);
+        builder = builder.plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(move |app, shortcut, event| {
+                    if shortcut == &toggle_shortcut && event.state() == ShortcutState::Pressed {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.unminimize();
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                        let _ = app.emit("voice2notes://toggle-dictation", ());
+                    }
+                })
+                .build(),
+        );
+
+        let reg_shortcut = toggle_shortcut;
+        builder = builder.setup(move |app| {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| format!("impossible de résoudre app_data_dir : {e}"))?;
+            let app_state = AppState::load_or_init(&data_dir)?;
+            app.manage(app_state);
+            // Enregistre le raccourci global Ctrl+Shift+Space sans faire échouer le démarrage
+            // si le gestionnaire de fenêtres (ex. Wayland headless) le refuse.
+            let _ = app.global_shortcut().register(reg_shortcut);
+            Ok(())
+        });
+    }
+
+    #[cfg(not(desktop))]
+    {
+        builder = builder.setup(|app| {
             let data_dir = app
                 .path()
                 .app_data_dir()
@@ -16,7 +59,10 @@ pub fn run() {
             let app_state = AppState::load_or_init(&data_dir)?;
             app.manage(app_state);
             Ok(())
-        })
+        });
+    }
+
+    builder
         .invoke_handler(tauri::generate_handler![
             commands::get_app_status,
             commands::get_config,
@@ -44,6 +90,17 @@ pub fn run() {
             commands::vault_file_history,
             commands::vault_commit_diff,
             commands::vault_restore_note,
+            commands::sync_now,
+            commands::sync_list_conflicts,
+            commands::sync_resolve_conflict,
+            commands::sync_ai_merge_conflict,
+            commands::workflow_list,
+            commands::workflow_save,
+            commands::workflow_delete,
+            commands::workflow_run,
+            commands::assistant_ask,
+            commands::semantic_reindex,
+            commands::semantic_search,
         ])
         .run(tauri::generate_context!())
         .expect("erreur lors du lancement de l'application voice2Notes");

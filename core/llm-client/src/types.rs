@@ -243,3 +243,52 @@ pub struct AudioTranscriptionResponse {
     pub source: EndpointSource,
     pub routed_via: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbeddingsRequest {
+    pub model: String,
+    pub input: Vec<String>,
+}
+
+impl EmbeddingsRequest {
+    pub fn new(input: Vec<String>) -> Self {
+        Self {
+            model: "auto".to_string(),
+            input,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbeddingsResponse {
+    pub embeddings: Vec<Vec<f32>>,
+    pub source: EndpointSource,
+    pub routed_via: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TextToSpeechRequest {
+    pub model: String,
+    pub input: String,
+    pub voice: String,
+    pub response_format: String,
+}
+
+impl TextToSpeechRequest {
+    pub fn new(input: impl Into<String>) -> Self {
+        Self {
+            model: "auto".to_string(),
+            input: input.into(),
+            voice: "alloy".to_string(),
+            response_format: "mp3".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TextToSpeechResponse {
+    pub audio_bytes: Vec<u8>,
+    pub content_type: String,
+    pub source: EndpointSource,
+    pub routed_via: Option<String>,
+}
