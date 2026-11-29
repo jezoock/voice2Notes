@@ -57,10 +57,42 @@ impl Default for CompetencyPolicy {
     }
 }
 
+fn default_external_timeout_ms() -> u64 {
+    8_000
+}
+
+/// Source FreeLLMAPI ou fournisseur compatible OpenAI externe configurable individuellement
+/// (ex. FreeLLMAPI distant, Groq, OpenRouter, Google Gemini, Mistral, Ollama).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExternalLlmSource {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub api_key: String,
+    #[serde(default)]
+    pub model_override: Option<String>,
+    pub enabled: bool,
+    #[serde(default = "default_external_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+impl ExternalLlmSource {
+    pub fn to_instance_config(&self) -> FreeLlmInstanceConfig {
+        FreeLlmInstanceConfig {
+            base_url: self.base_url.clone(),
+            api_key: self.api_key.clone(),
+            enabled: self.enabled,
+            timeout_ms: self.timeout_ms.max(1_000),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FailoverRouterConfig {
     pub primary_local: FreeLlmInstanceConfig,
     pub backup_server: Option<FreeLlmInstanceConfig>,
+    #[serde(default)]
+    pub external_sources: Vec<ExternalLlmSource>,
     pub competency: CompetencyPolicy,
     /// Durée de cooldown (en secondes) sur l'instance primaire après épuisement ou
     /// indisponibilité avant de la re-sonder automatiquement.
@@ -72,6 +104,7 @@ impl Default for FailoverRouterConfig {
         Self {
             primary_local: FreeLlmInstanceConfig::default_phone_local(),
             backup_server: None,
+            external_sources: Vec::new(),
             competency: CompetencyPolicy::default(),
             primary_cooldown_secs: 60,
         }
@@ -86,7 +119,7 @@ pub enum RouterAvailability {
     OfflineOrExhausted,
 }
 
-/// Résultat détaillé d'une sonde `/v1/models?execution_status=ready` (utile pour
+/// Résultat détaillé d'une sonde `/v1/models` (utile pour
 /// l'écran Paramètres et le diagnostic de failover).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InstanceDiagnostic {
@@ -95,4 +128,12 @@ pub struct InstanceDiagnostic {
     pub total_ready_models: usize,
     pub competent_ready_models: Vec<String>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NamedInstanceDiagnostic {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub diagnostic: InstanceDiagnostic,
 }

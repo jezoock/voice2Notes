@@ -155,6 +155,7 @@ pub fn run() {
             commands::get_config,
             commands::save_config,
             commands::probe_llm_instances,
+            commands::probe_single_llm_source,
             commands::parse_voice_utterance_preview,
             commands::start_dictation_session,
             commands::feed_dictation_utterance,

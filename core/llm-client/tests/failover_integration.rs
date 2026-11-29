@@ -232,6 +232,7 @@ async fn uses_primary_local_when_competent_model_is_ready() {
     let router = FreeLlmRouter::new(FailoverRouterConfig {
         primary_local: instance_cfg(primary.base_url.clone()),
         backup_server: Some(instance_cfg(backup.base_url.clone())),
+        external_sources: Vec::new(),
         competency: CompetencyPolicy {
             default_model: "auto:smart".to_string(),
             preferred_model_patterns: vec!["gemini".to_string()],
@@ -294,6 +295,7 @@ async fn fails_over_proactively_when_primary_competent_models_are_exhausted() {
     let router = FreeLlmRouter::new(FailoverRouterConfig {
         primary_local: instance_cfg(primary.base_url.clone()),
         backup_server: Some(instance_cfg(backup.base_url.clone())),
+        external_sources: Vec::new(),
         competency: CompetencyPolicy {
             default_model: "auto:smart".to_string(),
             preferred_model_patterns: vec!["gemini".to_string(), "70b".to_string()],
@@ -346,6 +348,7 @@ async fn fails_over_reactively_on_429_and_respects_circuit_breaker() {
     let router = FreeLlmRouter::new(FailoverRouterConfig {
         primary_local: instance_cfg(primary.base_url.clone()),
         backup_server: Some(instance_cfg(backup.base_url.clone())),
+        external_sources: Vec::new(),
         competency: CompetencyPolicy::default(),
         primary_cooldown_secs: 120,
     })
@@ -386,6 +389,7 @@ async fn fails_over_when_primary_phone_instance_is_offline() {
     let router = FreeLlmRouter::new(FailoverRouterConfig {
         primary_local: instance_cfg(format!("http://127.0.0.1:{closed_port}/v1")),
         backup_server: Some(instance_cfg(backup.base_url.clone())),
+        external_sources: Vec::new(),
         competency: CompetencyPolicy::default(),
         primary_cooldown_secs: 60,
     })
@@ -411,6 +415,7 @@ async fn returns_offline_or_exhausted_when_both_unavailable() {
     let router = FreeLlmRouter::new(FailoverRouterConfig {
         primary_local: instance_cfg(format!("http://127.0.0.1:{closed_port}/v1")),
         backup_server: None,
+        external_sources: Vec::new(),
         competency: CompetencyPolicy::default(),
         primary_cooldown_secs: 60,
     })
@@ -470,6 +475,7 @@ async fn supports_openai_tool_calling_round_trip() {
     let router = FreeLlmRouter::new(FailoverRouterConfig {
         primary_local: instance_cfg(primary.base_url.clone()),
         backup_server: None,
+        external_sources: Vec::new(),
         competency: CompetencyPolicy::default(),
         primary_cooldown_secs: 60,
     })
@@ -541,6 +547,7 @@ async fn transcribes_audio_with_primary_to_backup_failover() {
     let router = FreeLlmRouter::new(FailoverRouterConfig {
         primary_local: instance_cfg(primary.base_url.clone()),
         backup_server: Some(instance_cfg(backup.base_url.clone())),
+        external_sources: Vec::new(),
         competency: CompetencyPolicy::default(),
         primary_cooldown_secs: 60,
     })

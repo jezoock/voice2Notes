@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "preview": "vite preview",
+    "dev": "npm run build:css && stencil build --dev --watch --serve",
+    "build:css": "node scripts/build-css.mjs",
+    "build": "npm run build:css && stencil build",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri"
   },
@@ -15,9 +15,10 @@
     "dot-stash": "file:./vendor/dot-stash-0.2.0.tgz"
   },
   "devDependencies": {
+    "@stencil/core": "^4.45.2",
+    "@stencil/sass": "^3.3.3",
     "@tauri-apps/cli": "^2.5.0",
     "sass": "^1.86.0",
-    "typescript": "~5.8.3",
-    "vite": "^6.3.0"
+    "typescript": "~5.8.3"
   }
 }

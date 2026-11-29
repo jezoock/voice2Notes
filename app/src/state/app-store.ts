@@ -1,0 +1,379 @@
+import type {
+  AppConfig,
+  AppStatus,
+  ConflictDetail,
+  LlmUsageSummary,
+  PendingProposalBundle,
+  RouterAvailability,
+  VaultEntry,
+} from '../types';
+import {
+  getAppStatus,
+  getConfig,
+  getLlmUsage,
+  listPendingProposals,
+  syncListConflicts,
+  syncNow,
+  vaultListDir,
+} from '../services/tauri-bridge';
+import { getNativeRecorderStatus } from '../services/voice-native';
+
+export type ViewId = 'dictaphone' | 'proposals' | 'explorer' | 'assistant' | 'settings';
+export type ToastVariant = 'default' | 'success' | 'warning' | 'error';
+
+export interface ConfirmOptions {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+}
+
+export interface PendingAudioTranscription {
+  relativePath: string;
+  absolutePath: string;
+  mimeType: string;
+  sizeBytes: number;
+  previewUrl: string | null;
+}
+
+export interface SharedAppState {
+  activeView: ViewId;
+  theme: 'dark' | 'light';
+  railCollapsed: boolean;
+  status: AppStatus | null;
+  config: AppConfig | null;
+  configError: string | null;
+  llmUsage: LlmUsageSummary | null;
+  proposals: PendingProposalBundle[];
+  conflicts: ConflictDetail[];
+  existingThemes: string[];
+  nativeVoiceSupported: boolean;
+  syncing: boolean;
+  pendingNoteToOpen: string | null;
+  pendingAudioToTranscribe: PendingAudioTranscription | null;
+  lastVaultRefreshToken: number;
+}
+
+type Listener = (state: SharedAppState) => void;
+
+let initialTheme: 'dark' | 'light' = 'dark';
+let initialRailCollapsed = false;
+try {
+  if (localStorage.getItem('v2n-theme') === 'light') initialTheme = 'light';
+  initialRailCollapsed = localStorage.getItem('v2n-rail-collapsed') === '1';
+} catch {
+  // Ignore storage restrictions
+}
+
+const state: SharedAppState = {
+  activeView: 'dictaphone',
+  theme: initialTheme,
+  railCollapsed: initialRailCollapsed,
+  status: null,
+  config: null,
+  configError: null,
+  llmUsage: null,
+  proposals: [],
+  conflicts: [],
+  existingThemes: [],
+  nativeVoiceSupported: false,
+  syncing: false,
+  pendingNoteToOpen: null,
+  pendingAudioToTranscribe: null,
+  lastVaultRefreshToken: 0,
+};
+
+const listeners = new Set<Listener>();
+let confirmResolver: ((ok: boolean) => void) | null = null;
+let initialized = false;
+
+function notify(): void {
+  for (const fn of listeners) {
+    fn(state);
+  }
+}
+
+export function getStoreState(): SharedAppState {
+  return state;
+}
+
+export function subscribeStore(fn: Listener): () => void {
+  listeners.add(fn);
+  fn(state);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+
+export function isDesktopPlatform(): boolean {
+  if (state.status?.platform) {
+    return state.status.platform !== 'android' && state.status.platform !== 'ios';
+  }
+  return !state.nativeVoiceSupported;
+}
+
+export function isAiOffline(): boolean {
+  return state.status?.llm_status === 'offline_or_exhausted';
+}
+
+export function extractThemeNames(rootEntries: VaultEntry[]): string[] {
+  return rootEntries
+    .filter(
+      (e) =>
+        e.kind === 'directory' &&
+        !e.name.startsWith('.') &&
+        e.name !== '_inbox' &&
+        e.name !== '_recordings',
+    )
+    .map((e) => e.name)
+    .sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' }));
+}
+
+export function setActiveView(view: ViewId): void {
+  state.activeView = view;
+  const sidebar = document.querySelector<HTMLDsSidebarElement>('#v2n-sidebar');
+  void sidebar?.hide();
+  notify();
+  if (view === 'proposals') void refreshProposals();
+  if (view === 'settings') void refreshConfigAndUsage();
+}
+
+export function toggleTheme(): void {
+  state.theme = state.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', state.theme);
+  const link = document.querySelector<HTMLLinkElement>('#v2n-theme-css');
+  if (link) link.setAttribute('href', `/css/${state.theme}.css`);
+  try {
+    localStorage.setItem('v2n-theme', state.theme);
+  } catch {
+    // Ignore
+  }
+  notify();
+}
+
+export function toggleRail(): void {
+  state.railCollapsed = !state.railCollapsed;
+  try {
+    localStorage.setItem('v2n-rail-collapsed', state.railCollapsed ? '1' : '0');
+  } catch {
+    // Ignore
+  }
+  notify();
+}
+
+export function showToast(message: string, variant: ToastVariant = 'default'): void {
+  const toaster = document.querySelector<HTMLDsToasterElement>('#v2n-toaster');
+  if (!toaster) return;
+  toaster.mods = variant === 'default' ? [] : [variant];
+  toaster.messages = [message];
+  void toaster.displayToast();
+}
+
+export function resolveConfirmModal(confirmed: boolean): void {
+  const modal = document.querySelector<HTMLDsModalElement>('#v2n-confirm-modal');
+  if (modal) modal.shown = false;
+  const r = confirmResolver;
+  confirmResolver = null;
+  r?.(confirmed);
+}
+
+export function confirmAction(opts: ConfirmOptions): Promise<boolean> {
+  if (confirmResolver) resolveConfirmModal(false);
+  const modal = document.querySelector<HTMLDsModalElement>('#v2n-confirm-modal');
+  const titleEl = document.querySelector<HTMLElement>('#v2n-confirm-title');
+  const msgEl = document.querySelector<HTMLElement>('#v2n-confirm-message');
+  const okBtn = document.querySelector<HTMLDsTriggerElement>('#v2n-confirm-ok');
+  const cancelBtn = document.querySelector<HTMLDsTriggerElement>('#v2n-confirm-cancel');
+
+  if (!modal || !titleEl || !msgEl || !okBtn || !cancelBtn) {
+    return Promise.resolve(window.confirm(`${opts.title}\n\n${opts.message}`));
+  }
+
+  titleEl.textContent = opts.title;
+  msgEl.textContent = opts.message;
+  okBtn.textContent = opts.confirmLabel ?? 'Confirmer';
+  cancelBtn.textContent = opts.cancelLabel ?? 'Annuler';
+  okBtn.mods = opts.danger ? ['sm', 'stl-1', 'danger'] : ['sm', 'stl-1'];
+  modal.shown = true;
+
+  return new Promise<boolean>((resolve) => {
+    confirmResolver = resolve;
+  });
+}
+
+export function setConfigState(cfg: AppConfig | null, error: string | null = null): void {
+  state.config = cfg;
+  state.configError = error;
+  notify();
+}
+
+export function setLlmUsageState(usage: LlmUsageSummary | null): void {
+  state.llmUsage = usage;
+  notify();
+}
+
+export function setProposalsState(proposals: PendingProposalBundle[]): void {
+  state.proposals = proposals;
+  notify();
+}
+
+export function setConflictsState(conflicts: ConflictDetail[]): void {
+  state.conflicts = conflicts;
+  notify();
+}
+
+export function notifyVaultMutated(): void {
+  state.lastVaultRefreshToken += 1;
+  notify();
+}
+
+export function openNoteInExplorer(relPath: string): void {
+  state.pendingNoteToOpen = relPath;
+  state.activeView = 'explorer';
+  notify();
+}
+
+export function consumePendingNoteToOpen(): string | null {
+  const p = state.pendingNoteToOpen;
+  state.pendingNoteToOpen = null;
+  return p;
+}
+
+export function openAudioInDictaphone(audio: PendingAudioTranscription): void {
+  state.pendingAudioToTranscribe = audio;
+  state.activeView = 'dictaphone';
+  notify();
+}
+
+export function consumePendingAudioToTranscribe(): PendingAudioTranscription | null {
+  const a = state.pendingAudioToTranscribe;
+  state.pendingAudioToTranscribe = null;
+  return a;
+}
+
+export async function refreshStatus(): Promise<void> {
+  try {
+    state.status = await getAppStatus();
+    notify();
+  } catch {
+    // Garde le dernier statut connu
+  }
+}
+
+export async function refreshThemes(): Promise<string[]> {
+  try {
+    const entries = await vaultListDir(null);
+    state.existingThemes = extractThemeNames(entries);
+    notify();
+  } catch {
+    // Garde la liste connue
+  }
+  return state.existingThemes;
+}
+
+export async function refreshProposals(): Promise<void> {
+  try {
+    state.proposals = await listPendingProposals();
+    notify();
+  } catch (err) {
+    showToast(`Erreur propositions : ${String(err)}`, 'error');
+  }
+  void refreshStatus();
+}
+
+export async function refreshConfigAndUsage(): Promise<void> {
+  state.configError = null;
+  const [cfgRes, usageRes] = await Promise.allSettled([getConfig(), getLlmUsage()]);
+  if (cfgRes.status === 'fulfilled') {
+    state.config = cfgRes.value;
+  } else {
+    state.configError = String(cfgRes.reason);
+  }
+  if (usageRes.status === 'fulfilled') {
+    state.llmUsage = usageRes.value;
+  }
+  notify();
+}
+
+export async function refreshLlmUsage(): Promise<void> {
+  try {
+    state.llmUsage = await getLlmUsage();
+    notify();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function triggerSyncNow(): Promise<void> {
+  if (state.syncing) return;
+  state.syncing = true;
+  notify();
+  try {
+    await syncNow();
+    state.conflicts = await syncListConflicts();
+    notifyVaultMutated();
+    showToast(
+      state.conflicts.length > 0
+        ? `Synchro terminée avec ${state.conflicts.length} conflit(s)`
+        : 'Synchronisation Git & backups terminée',
+      state.conflicts.length > 0 ? 'warning' : 'success',
+    );
+  } catch (err) {
+    showToast(`Erreur synchro : ${String(err)}`, 'error');
+  } finally {
+    state.syncing = false;
+    notify();
+  }
+}
+
+export function badgeForAvailability(avail: RouterAvailability | null): {
+  type: 'success' | 'warning' | 'neutral';
+  text: string;
+} {
+  switch (avail) {
+    case 'primary_local_ready':
+      return { type: 'success', text: 'IA : Local' };
+    case 'backup_server_active':
+      return { type: 'warning', text: 'IA : Externe / Backup' };
+    case 'offline_or_exhausted':
+      return { type: 'neutral', text: 'IA : Hors-ligne' };
+    default:
+      return { type: 'neutral', text: 'IA : Vérification…' };
+  }
+}
+
+export async function bootstrapStore(): Promise<void> {
+  if (initialized) return;
+  initialized = true;
+
+  const results = await Promise.allSettled([
+    getConfig(),
+    listPendingProposals(),
+    vaultListDir(null),
+    syncListConflicts(),
+    getNativeRecorderStatus(),
+    getLlmUsage(),
+  ]);
+
+  if (results[0].status === 'fulfilled') {
+    state.config = results[0].value;
+    state.configError = null;
+  } else {
+    state.configError = String(results[0].reason);
+  }
+  if (results[1].status === 'fulfilled') state.proposals = results[1].value;
+  if (results[2].status === 'fulfilled') {
+    state.existingThemes = extractThemeNames(results[2].value);
+  }
+  if (results[3].status === 'fulfilled') state.conflicts = results[3].value;
+  if (results[4].status === 'fulfilled') {
+    state.nativeVoiceSupported = results[4].value.platformSupported;
+  }
+  if (results[5].status === 'fulfilled') {
+    state.llmUsage = results[5].value;
+  }
+
+  notify();
+  void refreshStatus();
+}

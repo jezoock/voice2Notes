@@ -1,6 +1,6 @@
 use crate::config::{
     CompetencyPolicy, EndpointSource, FailoverRouterConfig, FreeLlmInstanceConfig,
-    InstanceDiagnostic, RouterAvailability,
+    InstanceDiagnostic, NamedInstanceDiagnostic, RouterAvailability,
 };
 use crate::types::{
     AudioTranscriptionRequest, AudioTranscriptionResponse, CatalogModelEntry,
@@ -35,6 +35,10 @@ pub enum LlmError {
     Network(#[from] reqwest::Error),
 }
 
+fn is_model_ready(entry: &CatalogModelEntry) -> bool {
+    entry.execution_status.is_none() || entry.execution_status == Some(ModelExecutionStatus::Ready)
+}
+
 /// Retourne la liste des identifiants de modèles compétents en statut `ready`
 /// (en ignorant les alias virtuels `auto`, `auto:*` et `fusion`).
 pub fn filter_competent_ready_models(
@@ -44,7 +48,7 @@ pub fn filter_competent_ready_models(
     models
         .iter()
         .filter(|entry| !is_virtual_router_alias(&entry.id))
-        .filter(|entry| entry.execution_status == Some(ModelExecutionStatus::Ready))
+        .filter(|entry| is_model_ready(entry))
         .filter(|entry| {
             if policy.preferred_model_patterns.is_empty() {
                 true
@@ -119,7 +123,7 @@ impl PrimaryCircuitBreaker {
     }
 }
 
-/// Routeur FreeLLMAPI gérant l'instance locale téléphone + failover serveur backup.
+/// Routeur FreeLLMAPI gérant l'instance locale + backup serveur + sources externes configurables.
 pub struct FreeLlmRouter {
     config: FailoverRouterConfig,
     http: Client,
@@ -160,7 +164,32 @@ impl FreeLlmRouter {
         self.breaker.is_open()
     }
 
-    /// Sonde une instance FreeLLMAPI (`GET /v1/models?execution_status=ready`)
+    /// Retourne la chaîne ordonnée des cibles de secours (serveur backup + sources externes actives).
+    fn fallback_targets(&self) -> Vec<(FreeLlmInstanceConfig, Option<String>)> {
+        let mut targets = Vec::new();
+        if let Some(backup) = self
+            .config
+            .backup_server
+            .as_ref()
+            .filter(|b| b.enabled && !b.base_url.trim().is_empty())
+        {
+            targets.push((backup.clone(), None));
+        }
+        for ext in &self.config.external_sources {
+            if ext.enabled && !ext.base_url.trim().is_empty() {
+                let override_model = ext
+                    .model_override
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .map(ToString::to_string);
+                targets.push((ext.to_instance_config(), override_model));
+            }
+        }
+        targets
+    }
+
+    /// Sonde une instance FreeLLMAPI ou un fournisseur OpenAI-compatible (`GET /v1/models`)
     /// et retourne son diagnostic détaillé.
     pub async fn probe_instance(&self, instance: &FreeLlmInstanceConfig) -> InstanceDiagnostic {
         if !instance.enabled || instance.base_url.trim().is_empty() {
@@ -173,19 +202,22 @@ impl FreeLlmRouter {
             };
         }
 
-        let url = format!(
-            "{}/models?execution_status=ready",
-            instance.normalized_base_url()
-        );
-        let mut req = self
-            .http
-            .get(url)
-            .timeout(Duration::from_millis(instance.timeout_ms));
-        if !instance.api_key.is_empty() {
-            req = req.bearer_auth(&instance.api_key);
-        }
+        let base = instance.normalized_base_url();
+        let primary_url = format!("{base}/models?execution_status=ready");
+        let fallback_url = format!("{base}/models");
 
-        let resp = match req.send().await {
+        let send_probe = |url: String| {
+            let mut req = self
+                .http
+                .get(url)
+                .timeout(Duration::from_millis(instance.timeout_ms.max(1_000)));
+            if !instance.api_key.is_empty() {
+                req = req.bearer_auth(&instance.api_key);
+            }
+            req.send()
+        };
+
+        let mut resp = match send_probe(primary_url).await {
             Ok(resp) => resp,
             Err(err) => {
                 return InstanceDiagnostic {
@@ -197,6 +229,15 @@ impl FreeLlmRouter {
                 };
             }
         };
+
+        // Certains fournisseurs externes (ex. Gemini/Groq/OpenRouter) rejettent les query params inconnus.
+        if resp.status() == StatusCode::BAD_REQUEST
+            || resp.status() == StatusCode::UNPROCESSABLE_ENTITY
+        {
+            if let Ok(alt) = send_probe(fallback_url).await {
+                resp = alt;
+            }
+        }
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -214,10 +255,7 @@ impl FreeLlmRouter {
                 let total_ready = catalog
                     .data
                     .iter()
-                    .filter(|m| {
-                        !is_virtual_router_alias(&m.id)
-                            && m.execution_status == Some(ModelExecutionStatus::Ready)
-                    })
+                    .filter(|m| !is_virtual_router_alias(&m.id) && is_model_ready(m))
                     .count();
                 let competent =
                     filter_competent_ready_models(&catalog.data, &self.config.competency);
@@ -240,6 +278,21 @@ impl FreeLlmRouter {
         }
     }
 
+    /// Sonde toutes les sources externes configurées.
+    pub async fn probe_external_sources(&self) -> Vec<NamedInstanceDiagnostic> {
+        let mut results = Vec::with_capacity(self.config.external_sources.len());
+        for ext in &self.config.external_sources {
+            let diagnostic = self.probe_instance(&ext.to_instance_config()).await;
+            results.push(NamedInstanceDiagnostic {
+                id: ext.id.clone(),
+                name: ext.name.clone(),
+                base_url: ext.base_url.clone(),
+                diagnostic,
+            });
+        }
+        results
+    }
+
     /// Vérifie rapidement si une instance dispose de modèles compétents `ready`.
     pub async fn probe_instance_ready(
         &self,
@@ -258,8 +311,8 @@ impl FreeLlmRouter {
             return RouterAvailability::PrimaryLocalReady;
         }
 
-        if let Some(backup) = self.config.backup_server.as_ref().filter(|b| b.enabled) {
-            if self.probe_instance(backup).await.competent_ready {
+        for (target, _) in self.fallback_targets() {
+            if self.probe_instance(&target).await.competent_ready {
                 return RouterAvailability::BackupServerActive;
             }
         }
@@ -335,50 +388,59 @@ impl FreeLlmRouter {
             }
         }
 
-        if let Some(backup) = self.config.backup_server.as_ref().filter(|b| b.enabled) {
-            let diag = self.probe_instance(backup).await;
-            if diag.competent_ready {
-                match self
-                    .send_chat(backup, EndpointSource::BackupServer, request)
-                    .await
+        for (target, model_override) in self.fallback_targets() {
+            let diag = self.probe_instance(&target).await;
+            if !diag.competent_ready {
+                continue;
+            }
+            let effective_req;
+            let req_ref = if let Some(overridden) = model_override {
+                let mut cloned = request.clone();
+                cloned.model = overridden;
+                effective_req = cloned;
+                &effective_req
+            } else {
+                request
+            };
+            match self
+                .send_chat(&target, EndpointSource::BackupServer, req_ref)
+                .await
+            {
+                Ok(result) => {
+                    if tripped_from_primary {
+                        if let Some(store) = &self.usage_store {
+                            store.record_failover();
+                        }
+                    }
+                    self.record_chat_ok(&result, &req_ref.model);
+                    return Ok(result);
+                }
+                Err(LlmError::UpstreamHttp { status, body, .. })
+                    if should_failover_http(
+                        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                        &body,
+                    ) =>
                 {
-                    Ok(result) => {
-                        if tripped_from_primary {
-                            if let Some(store) = &self.usage_store {
-                                store.record_failover();
-                            }
-                        }
-                        self.record_chat_ok(&result, &request.model);
-                        return Ok(result);
+                    if let Some(store) = &self.usage_store {
+                        store.record_error(
+                            EndpointSource::BackupServer,
+                            &req_ref.model,
+                            status == 429 || body.to_lowercase().contains("quota"),
+                        );
                     }
-                    Err(LlmError::UpstreamHttp { status, body, .. })
-                        if should_failover_http(
-                            StatusCode::from_u16(status)
-                                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                            &body,
-                        ) =>
-                    {
-                        if let Some(store) = &self.usage_store {
-                            store.record_error(
-                                EndpointSource::BackupServer,
-                                &request.model,
-                                status == 429 || body.to_lowercase().contains("quota"),
-                            );
-                        }
-                        return Err(LlmError::OfflineOrExhausted);
+                    continue;
+                }
+                Err(LlmError::Network(_)) => {
+                    if let Some(store) = &self.usage_store {
+                        store.record_error(EndpointSource::BackupServer, &req_ref.model, false);
                     }
-                    Err(LlmError::Network(_)) => {
-                        if let Some(store) = &self.usage_store {
-                            store.record_error(EndpointSource::BackupServer, &request.model, false);
-                        }
-                        return Err(LlmError::OfflineOrExhausted);
+                    continue;
+                }
+                Err(other) => {
+                    if let Some(store) = &self.usage_store {
+                        store.record_error(EndpointSource::BackupServer, &req_ref.model, false);
                     }
-                    Err(other) => {
-                        if let Some(store) = &self.usage_store {
-                            store.record_error(EndpointSource::BackupServer, &request.model, false);
-                        }
-                        return Err(other);
-                    }
+                    return Err(other);
                 }
             }
         }
@@ -387,7 +449,7 @@ impl FreeLlmRouter {
     }
 
     /// Transcrit un enregistrement audio compressé via `POST /v1/audio/transcriptions`
-    /// avec bascule automatique Primaire (téléphone) → Backup (serveur).
+    /// avec bascule automatique Primaire → Backup & sources externes.
     pub async fn transcribe_audio(
         &self,
         request: &AudioTranscriptionRequest,
@@ -442,9 +504,9 @@ impl FreeLlmRouter {
             }
         }
 
-        if let Some(backup) = self.config.backup_server.as_ref().filter(|b| b.enabled) {
+        for (target, _) in self.fallback_targets() {
             match self
-                .send_transcription(backup, EndpointSource::BackupServer, request)
+                .send_transcription(&target, EndpointSource::BackupServer, request)
                 .await
             {
                 Ok(resp) => {
@@ -474,9 +536,9 @@ impl FreeLlmRouter {
                             status == 429,
                         );
                     }
-                    return Err(LlmError::OfflineOrExhausted);
+                    continue;
                 }
-                Err(LlmError::Network(_)) => return Err(LlmError::OfflineOrExhausted),
+                Err(LlmError::Network(_)) => continue,
                 Err(other) => return Err(other),
             }
         }
@@ -484,7 +546,7 @@ impl FreeLlmRouter {
         Err(LlmError::OfflineOrExhausted)
     }
 
-    /// Calcule des vecteurs d'embeddings via `POST /v1/embeddings` avec failover Primaire → Backup.
+    /// Calcule des vecteurs d'embeddings via `POST /v1/embeddings` avec failover Primaire → Backup & sources externes.
     pub async fn create_embeddings(
         &self,
         request: &EmbeddingsRequest,
@@ -538,9 +600,9 @@ impl FreeLlmRouter {
             }
         }
 
-        if let Some(backup) = self.config.backup_server.as_ref().filter(|b| b.enabled) {
+        for (target, _) in self.fallback_targets() {
             match self
-                .send_embeddings(backup, EndpointSource::BackupServer, request)
+                .send_embeddings(&target, EndpointSource::BackupServer, request)
                 .await
             {
                 Ok(resp) => {
@@ -563,9 +625,9 @@ impl FreeLlmRouter {
                         &body,
                     ) =>
                 {
-                    return Err(LlmError::OfflineOrExhausted);
+                    continue;
                 }
-                Err(LlmError::Network(_)) => return Err(LlmError::OfflineOrExhausted),
+                Err(LlmError::Network(_)) => continue,
                 Err(other) => return Err(other),
             }
         }
@@ -573,7 +635,7 @@ impl FreeLlmRouter {
         Err(LlmError::OfflineOrExhausted)
     }
 
-    /// Synthétise une réponse vocale via `POST /v1/audio/speech` avec failover Primaire → Backup.
+    /// Synthétise une réponse vocale via `POST /v1/audio/speech` avec failover Primaire → Backup & sources externes.
     pub async fn text_to_speech(
         &self,
         request: &TextToSpeechRequest,
@@ -615,9 +677,9 @@ impl FreeLlmRouter {
             }
         }
 
-        if let Some(backup) = self.config.backup_server.as_ref().filter(|b| b.enabled) {
+        for (target, _) in self.fallback_targets() {
             match self
-                .send_tts(backup, EndpointSource::BackupServer, request)
+                .send_tts(&target, EndpointSource::BackupServer, request)
                 .await
             {
                 Ok(resp) => {
@@ -640,9 +702,9 @@ impl FreeLlmRouter {
                         &body,
                     ) =>
                 {
-                    return Err(LlmError::OfflineOrExhausted);
+                    continue;
                 }
-                Err(LlmError::Network(_)) => return Err(LlmError::OfflineOrExhausted),
+                Err(LlmError::Network(_)) => continue,
                 Err(other) => return Err(other),
             }
         }
