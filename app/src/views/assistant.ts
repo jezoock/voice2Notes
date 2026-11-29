@@ -11,6 +11,7 @@ export interface AssistantViewState {
   question: string;
   asking: boolean;
   autoSpeak: boolean;
+  aiOffline: boolean;
   replies: Array<{ question: string; reply: AssistantReply }>;
   semanticQuery: string;
   semanticHits: SemanticSearchHit[];
@@ -28,6 +29,7 @@ export interface AssistantHandlers {
   onToggleAutoSpeak: (enabled: boolean) => void;
   onSpeakText: (text: string) => void;
   onOpenNote: (relPath: string) => void;
+  onOpenSettings: () => void;
   onSemanticReindex: () => void;
   onSemanticSearch: (query: string) => void;
   onInstallTemplate: (wf: WorkflowDefinition) => void;
@@ -45,16 +47,37 @@ export interface AssistantHandlers {
 
 export function renderAssistantView(state: AssistantViewState): string {
   return `
+    ${
+      state.aiOffline
+        ? `
+          <section class="v2n-card v2n-stack">
+            <ds-alert type="info" heading="FreeLLMAPI non connecté">
+              L'assistant IA et la recherche sémantique nécessitent une instance FreeLLMAPI active (locale ou serveur backup).
+            </ds-alert>
+            <div class="v2n-actions-row">
+              <button type="button" class="v2n-icon-btn" data-open-settings>
+                <ds-icon type="cog"></ds-icon>
+                <span>Configurer FreeLLMAPI</span>
+              </button>
+            </div>
+          </section>
+        `
+        : ''
+    }
+
     <section class="v2n-card v2n-stack">
       <div class="v2n-list-header">
-        <h2 class="v2n-h2">Assistant Vocal sur le dépôt Git</h2>
-        <ds-toggle type="switch" name="auto_speak" ${state.autoSpeak ? 'checked' : ''}>
-          Lecture vocale (TTS)
-        </ds-toggle>
+        <h2 class="v2n-h2">Assistant sur le dépôt Git</h2>
+        <div class="v2n-toggle-label">
+          <span>Lecture vocale (TTS)</span>
+          <ds-toggle type="switch" name="auto_speak" ${state.autoSpeak ? 'checked' : ''}>
+            Lecture vocale (TTS)
+          </ds-toggle>
+        </div>
       </div>
 
       <form id="v2n-assistant-form" class="v2n-inline-form">
-        <ds-field label="Interroger mes notes ou déclencher un workflow vocal">
+        <ds-field label="Interroger mes notes ou déclencher un workflow">
           <input
             id="v2n-assistant-input"
             type="text"
@@ -295,6 +318,10 @@ export function bindAssistantEvents(
   state: AssistantViewState,
   handlers: AssistantHandlers,
 ): void {
+  container.querySelectorAll<HTMLButtonElement>('[data-open-settings]').forEach((btn) => {
+    btn.addEventListener('click', () => handlers.onOpenSettings());
+  });
+
   container.querySelector<HTMLFormElement>('#v2n-assistant-form')?.addEventListener('submit', (ev) => {
     ev.preventDefault();
     const q = container.querySelector<HTMLInputElement>('#v2n-assistant-input')?.value.trim() ?? '';

@@ -668,7 +668,10 @@ pub fn discard_temp_audio_capture(
     audio_file_path: Option<String>,
 ) -> Result<(), String> {
     if let Some(path) = audio_file_path {
-        let _ = std::fs::remove_file(path);
+        let p = std::path::Path::new(&path);
+        if p.starts_with(state.captures_dir()) {
+            let _ = std::fs::remove_file(p);
+        }
     }
     let mut guard = state.active_session.lock().expect("session mutex");
     *guard = None;
@@ -854,13 +857,22 @@ pub fn store_captured_recording(
         .unwrap_or(0);
 
     let mut saved_audio_path: Option<String> = None;
+    let captures_dir = state.captures_dir();
     if let Some(src_audio) = request
         .audio_file_path
         .as_deref()
         .filter(|p| !p.trim().is_empty())
     {
-        if request.keep_audio_file && std::path::Path::new(src_audio).is_file() {
-            let ext = std::path::Path::new(src_audio)
+        let src_path = std::path::Path::new(src_audio);
+        let is_inside_vault = src_path.starts_with(vault.root());
+        let is_temp_capture = src_path.starts_with(&captures_dir);
+
+        if is_inside_vault {
+            if let Ok(rel) = src_path.strip_prefix(vault.root()) {
+                saved_audio_path = Some(voice2notes_git_vault::rel_path_to_string(rel));
+            }
+        } else if request.keep_audio_file && src_path.is_file() {
+            let ext = src_path
                 .extension()
                 .and_then(|e| e.to_str())
                 .filter(|e| !e.is_empty())
@@ -870,11 +882,14 @@ pub fn store_captured_recording(
                 .map_err(|e| format!("création _recordings impossible : {e}"))?;
             let rel_audio = format!("_recordings/{slug}-{ts}.{ext}");
             let dst_audio = vault.root().join(&rel_audio);
-            std::fs::copy(src_audio, &dst_audio)
+            std::fs::copy(src_path, &dst_audio)
                 .map_err(|e| format!("copie fichier audio impossible : {e}"))?;
             saved_audio_path = Some(rel_audio);
         }
-        let _ = std::fs::remove_file(src_audio);
+
+        if is_temp_capture {
+            let _ = std::fs::remove_file(src_path);
+        }
     }
 
     let candidate_rel = format!("{clean_theme}/{slug}.md");
@@ -889,7 +904,10 @@ pub fn store_captured_recording(
         body = format!("# {clean_title}\n\n_(Enregistrement audio capturé sans transcription)_");
     }
     if let Some(audio_rel) = &saved_audio_path {
-        body = format!("{body}\n\n---\n\n> Enregistrement audio : `{audio_rel}`");
+        let link_marker = format!("`{audio_rel}`");
+        if !body.contains(&link_marker) {
+            body = format!("{body}\n\n---\n\n> Enregistrement audio : {link_marker}");
+        }
     }
 
     let mut fm = NoteFrontmatter::new(
@@ -919,6 +937,128 @@ pub fn store_captured_recording(
         created_theme,
         saved_audio_path,
     })
+}
+
+#[derive(Debug, Serialize)]
+pub struct VaultAudioData {
+    pub relative_path: String,
+    pub absolute_path: String,
+    pub mime_type: String,
+    pub size_bytes: usize,
+    pub base64: String,
+}
+
+#[tauri::command]
+pub fn vault_read_audio_file(
+    state: State<'_, AppState>,
+    rel_path: String,
+) -> Result<VaultAudioData, String> {
+    let vault = state.open_vault()?;
+    let (norm, abs) = vault
+        .resolve_existing_file(&rel_path)
+        .map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(&abs).map_err(|e| format!("lecture audio impossible : {e}"))?;
+    let (_, mime_type) = infer_audio_meta(&norm, None);
+    let size_bytes = bytes.len();
+    let base64 = encode_base64(&bytes);
+    Ok(VaultAudioData {
+        relative_path: norm,
+        absolute_path: abs.to_string_lossy().to_string(),
+        mime_type,
+        size_bytes,
+        base64,
+    })
+}
+
+#[tauri::command]
+pub async fn process_vault_audio_with_ai(
+    state: State<'_, AppState>,
+    rel_path: String,
+) -> Result<AiCleanedCapture, String> {
+    let vault = state.open_vault()?;
+    let (norm, abs) = vault
+        .resolve_existing_file(&rel_path)
+        .map_err(|e| e.to_string())?;
+    let (_, mime_type) = infer_audio_meta(&norm, None);
+    process_captured_recording_with_ai(
+        state,
+        Some(abs.to_string_lossy().to_string()),
+        Some(mime_type),
+        None,
+    )
+    .await
+}
+
+pub fn open_directory_in_os(path: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(path)
+        .map_err(|e| format!("impossible de créer le dossier cible : {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("impossible d'ouvrir l'Explorateur Windows : {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("impossible d'ouvrir Finder : {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("impossible d'ouvrir le gestionnaire de fichiers : {e}"))?;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn open_vault_in_explorer(state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state.current_config();
+    open_directory_in_os(std::path::Path::new(&cfg.vault_path))
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn pick_vault_folder(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let current_path = state.current_config().vault_path;
+    let mut builder = app
+        .dialog()
+        .file()
+        .set_title("Choisir le dossier du dépôt Git voice2Notes");
+    let current = std::path::PathBuf::from(&current_path);
+    if current.is_dir() {
+        builder = builder.set_directory(current);
+    }
+
+    let picked = tauri::async_runtime::spawn_blocking(move || builder.blocking_pick_folder())
+        .await
+        .map_err(|e| format!("erreur sélecteur de dossier : {e}"))?;
+
+    Ok(picked.and_then(|fp| fp.into_path().ok().map(|p| p.to_string_lossy().to_string())))
+}
+
+#[cfg(not(desktop))]
+#[tauri::command]
+pub async fn pick_vault_folder(
+    _app: tauri::AppHandle,
+    _state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    Ok(None)
 }
 
 struct ParsedAiClean {
@@ -1086,4 +1226,36 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
         }
     }
     Ok(out)
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }

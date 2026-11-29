@@ -98,3 +98,32 @@ jobs:
         run: |
           cargo clippy --manifest-path app/tauri-plugin-voice/Cargo.toml -- -D warnings
           cargo clippy --manifest-path app/src-tauri/Cargo.toml -- -D warnings
+
+  windows-check:
+    name: Windows (core tests & Tauri check)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create frontendDist placeholder for tauri::generate_context!
+        shell: bash
+        run: |
+          mkdir -p app/dist
+          echo '<!doctype html><html><body></body></html>' > app/dist/index.html
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            app/src-tauri -> target
+
+      - name: Run Rust workspace tests on Windows
+        run: cargo test --workspace
+
+      - name: Clippy Tauri Desktop Windows
+        run: cargo clippy --manifest-path app/src-tauri/Cargo.toml -- -D warnings

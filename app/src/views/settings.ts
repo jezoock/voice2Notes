@@ -18,6 +18,7 @@ export interface SettingsViewState {
   saving: boolean;
   syncing: boolean;
   lastSyncReport: MultiSyncReport | null;
+  isDesktop: boolean;
 }
 
 export interface SettingsHandlers {
@@ -27,6 +28,8 @@ export interface SettingsHandlers {
   onRefreshUsage: () => void;
   onResetUsage: () => void;
   onSyncNow: () => void;
+  onPickVaultFolder: () => void;
+  onOpenVaultFolder: () => void;
   onOpenShortcutSettings: (target: 'assistant' | 'app_details') => void;
 }
 
@@ -122,7 +125,7 @@ function renderLlmUsageSection(state: SettingsViewState): string {
         <div>
           <h2 class="v2n-h2">Consommation des LLM</h2>
           <p class="v2n-muted">
-            Suivi cumulé par modèle et par instance (Local téléphone vs Serveur backup).
+            Suivi cumulé par modèle et par instance (Local vs Serveur backup).
           </p>
         </div>
         <div class="v2n-actions-row">
@@ -213,7 +216,10 @@ export function renderSettingsView(state: SettingsViewState): string {
 
       <form id="v2n-settings-form" class="v2n-stack">
         <section class="v2n-card v2n-stack">
-          <h2 class="v2n-h2">FreeLLMAPI — Instance Primaire (Téléphone / Local)</h2>
+          <h2 class="v2n-h2">${state.isDesktop ? 'FreeLLMAPI — Instance Primaire (Locale sur ce PC)' : 'FreeLLMAPI — Instance Primaire (Locale)'}</h2>
+          <p class="v2n-muted">
+            Optionnel : l'application fonctionne entièrement hors-ligne sans FreeLLMAPI (enregistrement audio, notes Markdown, historique Git).
+          </p>
           <label class="v2n-checkbox-row">
             <input type="checkbox" name="primary_enabled" ${cfg.llm.primary_local.enabled ? 'checked' : ''} />
             <span>Activer l'instance locale</span>
@@ -284,7 +290,7 @@ export function renderSettingsView(state: SettingsViewState): string {
         </section>
 
         <section class="v2n-card v2n-stack">
-          <h2 class="v2n-h2">Commandes vocales</h2>
+          <h2 class="v2n-h2">Commandes vocales &amp; langue Whisper</h2>
           <div class="v2n-grid-2">
             <ds-field label="Mot de réveil">
               <input name="wake_word" type="text" value="${escapeHtml(cfg.voice.wake_word)}" required />
@@ -297,9 +303,27 @@ export function renderSettingsView(state: SettingsViewState): string {
 
         <section class="v2n-card v2n-stack">
           <h2 class="v2n-h2">Dépôt Git Markdown &amp; Synchronisation</h2>
-          <ds-field label="Chemin local du vault">
-            <input name="vault_path" type="text" value="${escapeHtml(cfg.vault_path)}" required />
-          </ds-field>
+          <div class="v2n-path-row">
+            <ds-field label="Chemin local du vault">
+              <input id="v2n-vault-path-input" name="vault_path" type="text" value="${escapeHtml(cfg.vault_path)}" required />
+            </ds-field>
+            ${
+              state.isDesktop
+                ? `
+                  <div class="v2n-actions-row">
+                    <button id="v2n-pick-vault-folder" type="button" class="v2n-icon-btn">
+                      <ds-icon type="folder"></ds-icon>
+                      <span>Parcourir…</span>
+                    </button>
+                    <button id="v2n-open-vault-explorer" type="button" class="v2n-icon-btn">
+                      <ds-icon type="folder-open"></ds-icon>
+                      <span>Ouvrir</span>
+                    </button>
+                  </div>
+                `
+                : ''
+            }
+          </div>
           <div class="v2n-grid-2">
             <ds-field label="Auteur Git (nom)">
               <input name="git_name" type="text" value="${escapeHtml(cfg.git_author.name)}" required />
@@ -397,24 +421,40 @@ export function renderSettingsView(state: SettingsViewState): string {
           }
         </section>
 
-        <section class="v2n-card v2n-stack">
-          <h2 class="v2n-h2">Raccourcis matériels Android &amp; Desktop</h2>
-          <p class="v2n-muted">
-            <strong>Android :</strong> Assistant par défaut (appui long Power), double appui Power
-            (Samsung Touche latérale / Pixel Quick Tap via <code>com.jezoock.voice2notes.ACTION_TOGGLE_RECORDING</code>),
-            tuile Paramètres rapides et widget 1×1 écran d'accueil.
-            <br />
-            <strong>Desktop :</strong> raccourci clavier global <code>Ctrl + Shift + Espace</code> pour démarrer/arrêter la capture depuis n'importe quelle fenêtre.
-          </p>
-          <div class="v2n-actions-row">
-            <button type="button" class="v2n-icon-btn" data-shortcut-target="assistant">
-              <span>Assistant par défaut (Power)</span>
-            </button>
-            <button type="button" class="v2n-icon-btn" data-shortcut-target="app_details">
-              <span>Permissions app</span>
-            </button>
-          </div>
-        </section>
+        ${
+          state.isDesktop
+            ? `
+              <section class="v2n-card v2n-stack">
+                <h2 class="v2n-h2">Windows &amp; Raccourcis Desktop</h2>
+                <label class="v2n-checkbox-row">
+                  <input type="checkbox" name="minimize_to_tray" ${(cfg.desktop?.minimize_to_tray ?? true) ? 'checked' : ''} />
+                  <span>Réduire dans la zone de notification (tray) au lieu de quitter à la fermeture de la fenêtre</span>
+                </label>
+                <p class="v2n-muted">
+                  <strong>Raccourci global :</strong> <code>Ctrl + Shift + Espace</code> démarre ou arrête l'enregistrement depuis n'importe quelle application Windows.
+                  <br />
+                  <strong>Zone de notification :</strong> clic gauche pour rouvrir la fenêtre, clic droit pour lancer une dictée, ouvrir le vault ou quitter.
+                </p>
+              </section>
+            `
+            : `
+              <section class="v2n-card v2n-stack">
+                <h2 class="v2n-h2">Raccourcis matériels Android</h2>
+                <p class="v2n-muted">
+                  Assistant par défaut (appui long Power), double appui Power
+                  (<code>com.jezoock.voice2notes.ACTION_TOGGLE_RECORDING</code>), tuile Paramètres rapides et widget 1×1.
+                </p>
+                <div class="v2n-actions-row">
+                  <button type="button" class="v2n-icon-btn" data-shortcut-target="assistant">
+                    <span>Assistant par défaut (Power)</span>
+                  </button>
+                  <button type="button" class="v2n-icon-btn" data-shortcut-target="app_details">
+                    <span>Permissions app</span>
+                  </button>
+                </div>
+              </section>
+            `
+        }
 
         <div class="v2n-actions-row">
           <button type="submit" class="v2n-icon-btn v2n-icon-btn--primary" ${state.saving ? 'disabled' : ''}>
@@ -450,6 +490,14 @@ export function bindSettingsEvents(
 
   container.querySelector<HTMLButtonElement>('#v2n-sync-now')?.addEventListener('click', () => {
     handlers.onSyncNow();
+  });
+
+  container.querySelector<HTMLButtonElement>('#v2n-pick-vault-folder')?.addEventListener('click', () => {
+    handlers.onPickVaultFolder();
+  });
+
+  container.querySelector<HTMLButtonElement>('#v2n-open-vault-explorer')?.addEventListener('click', () => {
+    handlers.onOpenVaultFolder();
   });
 
   container.querySelectorAll<HTMLButtonElement>('[data-shortcut-target]').forEach((btn) => {
@@ -556,6 +604,11 @@ export function bindSettingsEvents(
             }
           : null,
         backup_targets: backupTargets,
+      },
+      desktop: {
+        minimize_to_tray: state.isDesktop
+          ? isChecked('minimize_to_tray')
+          : (state.config.desktop?.minimize_to_tray ?? true),
       },
     };
 

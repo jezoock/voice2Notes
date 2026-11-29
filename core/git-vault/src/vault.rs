@@ -173,6 +173,23 @@ impl GitVault {
         })
     }
 
+    /// Résout de façon sécurisée le chemin absolu d'un fichier existant dans le vault.
+    pub fn resolve_existing_file(&self, rel_path: &str) -> Result<(String, PathBuf), VaultError> {
+        let clean = validate_vault_rel_path(rel_path)?;
+        let abs = self.root.join(&clean);
+        if !abs.is_file() {
+            return Err(VaultError::NotFound(rel_path.to_string()));
+        }
+        Ok((rel_path_to_string(&clean), abs))
+    }
+
+    /// Lit les octets bruts d'un fichier du vault (ex. enregistrement audio dans `_recordings/`).
+    pub fn read_raw_bytes(&self, rel_path: &str) -> Result<(String, Vec<u8>), VaultError> {
+        let (norm, abs) = self.resolve_existing_file(rel_path)?;
+        let bytes = fs::read(&abs)?;
+        Ok((norm, bytes))
+    }
+
     /// Retourne uniquement le sommaire léger d'une note (métadonnées + titres H1-H6).
     pub fn read_note_outline(&self, rel_path: &str) -> Result<NoteOutline, VaultError> {
         let doc = self.read_note(rel_path)?;

@@ -12,12 +12,45 @@ export interface RecordedAudioResult {
   base64: string;
 }
 
+export interface RecorderStartOptions {
+  onLevel?: (level01: number) => void;
+}
+
 export function isMediaRecorderSupported(): boolean {
   return (
     typeof navigator !== 'undefined' &&
     typeof navigator.mediaDevices?.getUserMedia === 'function' &&
     typeof MediaRecorder !== 'undefined'
   );
+}
+
+export function base64ToObjectUrl(base64: string, mimeType: string): string | null {
+  if (!base64) return null;
+  try {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: mimeType || 'audio/webm' });
+    return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+}
+
+export function formatMicrophoneError(err: unknown): string {
+  const name = err instanceof DOMException ? err.name : '';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+    return 'Accès au microphone refusé. Sous Windows, vérifie Paramètres → Confidentialité et sécurité → Microphone (autoriser les applications de bureau).';
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return 'Aucun microphone détecté sur ce PC. Branche ou active un périphérique d’entrée audio dans Windows.';
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return 'Le microphone est déjà utilisé par une autre application ou bloqué par le pilote audio Windows.';
+  }
+  return err instanceof Error ? err.message : String(err);
 }
 
 function pickSupportedMimeType(): string {
@@ -57,17 +90,26 @@ export class DesktopAudioRecorder {
   private chunks: BlobPart[] = [];
   private startedAt = 0;
   private mimeType = 'audio/webm';
+  private audioCtx: AudioContext | null = null;
+  private analyser: AnalyserNode | null = null;
+  private levelRafId: number | null = null;
 
   get isRecording(): boolean {
     return this.recorder !== null && this.recorder.state === 'recording';
   }
 
-  async start(): Promise<void> {
+  async start(options?: RecorderStartOptions): Promise<void> {
     if (!isMediaRecorderSupported()) {
       throw new Error('Capture micro MediaRecorder indisponible sur cet environnement.');
     }
     this.cleanup();
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
     const preferred = pickSupportedMimeType();
     const recorder = preferred
       ? new MediaRecorder(stream, { mimeType: preferred })
@@ -84,6 +126,10 @@ export class DesktopAudioRecorder {
         this.chunks.push(ev.data);
       }
     };
+
+    if (options?.onLevel) {
+      this.startLevelMeter(stream, options.onLevel);
+    }
 
     recorder.start(250);
   }
@@ -152,7 +198,52 @@ export class DesktopAudioRecorder {
     this.cleanup();
   }
 
+  private startLevelMeter(stream: MediaStream, onLevel: (level01: number) => void): void {
+    try {
+      const AudioCtx =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.7;
+      source.connect(analyser);
+
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      this.audioCtx = ctx;
+      this.analyser = analyser;
+
+      const tick = () => {
+        if (!this.analyser) return;
+        this.analyser.getByteTimeDomainData(data);
+        let sumSq = 0;
+        for (let i = 0; i < data.length; i += 1) {
+          const centered = (data[i] - 128) / 128;
+          sumSq += centered * centered;
+        }
+        const rms = Math.sqrt(sumSq / data.length);
+        const normalized = Math.min(1, rms * 3.4);
+        onLevel(normalized);
+        this.levelRafId = window.requestAnimationFrame(tick);
+      };
+      this.levelRafId = window.requestAnimationFrame(tick);
+    } catch {
+      // Web Audio non critique : l'enregistrement continue normalement sans VU-mètre
+    }
+  }
+
   private cleanup(): void {
+    if (this.levelRafId !== null) {
+      window.cancelAnimationFrame(this.levelRafId);
+      this.levelRafId = null;
+    }
+    this.analyser = null;
+    if (this.audioCtx) {
+      void this.audioCtx.close().catch(() => {});
+      this.audioCtx = null;
+    }
     if (this.stream) {
       for (const track of this.stream.getTracks()) {
         track.stop();

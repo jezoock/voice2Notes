@@ -71,6 +71,10 @@ export interface SyncConfig {
   wifi_only: boolean;
 }
 
+export interface DesktopSettings {
+  minimize_to_tray: boolean;
+}
+
 export interface AppConfig {
   vault_path: string;
   git_author: GitAuthor;
@@ -78,6 +82,7 @@ export interface AppConfig {
   voice: VoiceCommandConfig;
   agent: AgentConfig;
   sync: SyncConfig;
+  desktop?: DesktopSettings;
 }
 
 export interface AppStatus {
@@ -432,4 +437,12 @@ export interface StoredCaptureReport {
   theme: string;
   created_theme: boolean;
   saved_audio_path: string | null;
+}
+
+export interface VaultAudioData {
+  relative_path: string;
+  absolute_path: string;
+  mime_type: string;
+  size_bytes: number;
+  base64: string;
 }

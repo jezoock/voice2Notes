@@ -26,6 +26,7 @@ import type {
   StoreCaptureRequest,
   StoredCaptureReport,
   UtteranceStepResponse,
+  VaultAudioData,
   VaultEntry,
   WorkflowCatalogResponse,
   WorkflowDefinition,
@@ -837,4 +838,37 @@ export async function storeCapturedRecording(
     created_theme: createdTheme,
     saved_audio_path: request.keep_audio_file && request.audio_file_path ? '_recordings/demo.webm' : null,
   };
+}
+
+export async function vaultReadAudioFile(relPath: string): Promise<VaultAudioData> {
+  if (isTauriRuntime()) {
+    return invoke<VaultAudioData>('vault_read_audio_file', { relPath });
+  }
+  return {
+    relative_path: relPath,
+    absolute_path: relPath,
+    mime_type: 'audio/webm',
+    size_bytes: 0,
+    base64: '',
+  };
+}
+
+export async function processVaultAudioWithAi(relPath: string): Promise<AiCleanedCapture> {
+  if (isTauriRuntime()) {
+    return invoke<AiCleanedCapture>('process_vault_audio_with_ai', { relPath });
+  }
+  return processCapturedRecordingWithAi(relPath, 'audio/webm', null);
+}
+
+export async function openVaultInExplorer(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('open_vault_in_explorer');
+  }
+}
+
+export async function pickVaultFolder(): Promise<string | null> {
+  if (isTauriRuntime()) {
+    return invoke<string | null>('pick_vault_folder');
+  }
+  return null;
 }

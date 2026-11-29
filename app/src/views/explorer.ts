@@ -7,8 +7,31 @@ import type {
   VaultEntry,
 } from '../types';
 import { escapeHtml, renderMarkdownPreview } from '../utils/html';
+import { formatBytes } from './dictaphone';
 
 export type EditorTab = 'edit' | 'split' | 'preview' | 'history';
+
+const AUDIO_EXTENSIONS = ['.webm', '.m4a', '.mp3', '.wav', '.ogg', '.opus', '.aac', '.flac'];
+
+export function isAudioPath(relPath: string): boolean {
+  const lower = relPath.toLowerCase();
+  return AUDIO_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+export function extractLinkedAudioPath(markdownBody: string): string | null {
+  const match = markdownBody.match(/`?(_recordings\/[^\s`)"'<>]+\.(?:webm|m4a|mp3|wav|ogg|opus|aac|flac))`?/i);
+  return match ? match[1] : null;
+}
+
+export interface OpenVaultAudio {
+  relativePath: string;
+  absolutePath: string;
+  mimeType: string;
+  sizeBytes: number;
+  previewUrl: string | null;
+  loading: boolean;
+  error: string | null;
+}
 
 export interface ExplorerViewState {
   currentDir: string | null;
@@ -16,6 +39,8 @@ export interface ExplorerViewState {
   searchText: string;
   searchHits: SearchHit[] | null;
   openNote: NoteDocument | null;
+  openAudio: OpenVaultAudio | null;
+  linkedAudio: OpenVaultAudio | null;
   editorTab: EditorTab;
   fileHistory: GitCommitSummary[];
   selectedDiff: { oid: string; patch: string } | null;
@@ -25,13 +50,17 @@ export interface ExplorerViewState {
   activeConflict: ConflictDetail | null;
   aiMergedDraft: string | null;
   mergingConflict: boolean;
+  isDesktop: boolean;
 }
 
 export interface ExplorerHandlers {
   onNavigateDir: (relDir: string | null) => void;
   onSearch: (text: string) => void;
   onOpenNote: (relPath: string) => void;
+  onOpenAudio: (relPath: string) => void;
   onCloseNote: () => void;
+  onCloseAudio: () => void;
+  onTranscribeAudio: (relPath: string) => void;
   onSaveNote: (title: string, theme: string | null, tags: string[], body: string) => void;
   onSwitchEditorTab: (tab: EditorTab) => void;
   onInspectCommit: (oid: string) => void;
@@ -42,9 +71,22 @@ export interface ExplorerHandlers {
   onStartMove: (entry: VaultEntry | null) => void;
   onConfirmMove: (fromRel: string, toRel: string) => void;
   onDeleteEntry: (entry: VaultEntry) => void;
+  onOpenVaultFolder: () => void;
   onSelectConflict: (conflict: ConflictDetail | null) => void;
   onAiMergeConflict: (conflictCopyPath: string) => void;
   onResolveConflict: (conflictCopyPath: string, resolution: ConflictResolution) => void;
+}
+
+function slugifyFilename(title: string): string {
+  return (
+    title
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60) || 'nouvelle-note'
+  );
 }
 
 function renderBreadcrumb(currentDir: string | null): string {
@@ -63,6 +105,95 @@ function renderBreadcrumb(currentDir: string | null): string {
     <ds-breadcrumb label="Chemin dans le dépôt">
       <ol>${items.join('')}</ol>
     </ds-breadcrumb>
+  `;
+}
+
+function renderLinkedAudioCard(audio: OpenVaultAudio): string {
+  return `
+    <div class="v2n-audio-banner">
+      <div class="v2n-audio-banner__head">
+        <div>
+          <strong>Enregistrement audio associé</strong>
+          <div class="v2n-muted">
+            <code>${escapeHtml(audio.relativePath)}</code>
+            ${audio.sizeBytes > 0 ? ` · ${escapeHtml(formatBytes(audio.sizeBytes))}` : ''}
+          </div>
+        </div>
+        <button
+          type="button"
+          class="v2n-icon-btn v2n-icon-btn--primary"
+          data-transcribe-audio="${escapeHtml(audio.relativePath)}"
+        >
+          <ds-icon type="arrows-cw"></ds-icon>
+          <span>Retranscrire avec l'IA</span>
+        </button>
+      </div>
+      ${
+        audio.loading
+          ? '<p class="v2n-muted">Chargement du lecteur audio…</p>'
+          : audio.error
+            ? `<ds-alert type="warning" heading="Audio introuvable">${escapeHtml(audio.error)}</ds-alert>`
+            : audio.previewUrl
+              ? `<audio class="v2n-audio-player" controls src="${escapeHtml(audio.previewUrl)}"></audio>`
+              : '<p class="v2n-muted">Aperçu audio indisponible dans ce navigateur.</p>'
+      }
+    </div>
+  `;
+}
+
+function renderAudioViewer(state: ExplorerViewState): string {
+  const audio = state.openAudio!;
+  const filename = audio.relativePath.split('/').pop() ?? audio.relativePath;
+  return `
+    <section class="v2n-card v2n-stack">
+      <div class="v2n-editor-topbar">
+        <button id="v2n-close-audio" type="button" class="v2n-icon-btn">
+          <ds-icon type="left"></ds-icon>
+          <span>Retour</span>
+        </button>
+        <code class="v2n-muted">${escapeHtml(audio.relativePath)}</code>
+      </div>
+
+      <div class="v2n-list-header">
+        <div>
+          <h2 class="v2n-h2">${escapeHtml(filename)}</h2>
+          <div class="v2n-meta-row v2n-meta-row--left">
+            <ds-badge type="info">Audio</ds-badge>
+            ${audio.mimeType ? `<ds-badge type="neutral">${escapeHtml(audio.mimeType)}</ds-badge>` : ''}
+            ${audio.sizeBytes > 0 ? `<ds-badge type="neutral">${escapeHtml(formatBytes(audio.sizeBytes))}</ds-badge>` : ''}
+          </div>
+        </div>
+        <div class="v2n-actions-row">
+          <button
+            type="button"
+            class="v2n-icon-btn v2n-icon-btn--primary"
+            data-transcribe-audio="${escapeHtml(audio.relativePath)}"
+            ${audio.loading ? 'disabled' : ''}
+          >
+            <ds-icon type="arrows-cw"></ds-icon>
+            <span>Transcrire &amp; nettoyer avec l'IA</span>
+          </button>
+          <button
+            id="v2n-delete-open-audio"
+            type="button"
+            class="v2n-icon-btn v2n-icon-btn--danger"
+          >
+            <ds-icon type="trash"></ds-icon>
+            <span>Supprimer</span>
+          </button>
+        </div>
+      </div>
+
+      ${
+        audio.loading
+          ? '<ds-loader label="Chargement de l’enregistrement audio…" show-label></ds-loader>'
+          : audio.error
+            ? `<ds-alert type="error" heading="Lecture impossible">${escapeHtml(audio.error)}</ds-alert>`
+            : audio.previewUrl
+              ? `<audio class="v2n-audio-player" controls src="${escapeHtml(audio.previewUrl)}"></audio>`
+              : '<p class="v2n-muted">Fichier audio vide ou non lisible.</p>'
+      }
+    </section>
   `;
 }
 
@@ -112,7 +243,7 @@ function renderConflictResolver(state: ExplorerViewState): string {
               <div class="v2n-actions-row">
                 <button type="submit" class="v2n-icon-btn v2n-icon-btn--primary">
                   <ds-icon type="ok"></ds-icon>
-                  <span>Appliquer la fusion & committer</span>
+                  <span>Appliquer la fusion &amp; committer</span>
                 </button>
               </div>
             </form>
@@ -143,6 +274,8 @@ function renderNoteEditor(state: ExplorerViewState): string {
         <code class="v2n-muted">${escapeHtml(note.relative_path)}</code>
       </div>
 
+      ${state.linkedAudio ? renderLinkedAudioCard(state.linkedAudio) : ''}
+
       <div class="v2n-seg-tabs" role="tablist" aria-label="Mode d'affichage de la note">
         <button type="button" role="tab" class="v2n-icon-btn ${state.editorTab === 'edit' ? 'v2n-icon-btn--primary' : ''}" data-editor-tab="edit">
           <ds-icon type="pencil"></ds-icon><span>Éditer</span>
@@ -171,7 +304,7 @@ function renderNoteEditor(state: ExplorerViewState): string {
                 </ds-field>
               </div>
               <ds-field label="Tags (séparés par des virgules)">
-                <input type="text" name="tags" value="${escapeHtml(tags)}" placeholder="mobile, idee" />
+                <input type="text" name="tags" value="${escapeHtml(tags)}" placeholder="travail, idee" />
               </ds-field>
 
               <div class="v2n-md-toolbar" aria-label="Mise en forme Markdown">
@@ -180,7 +313,7 @@ function renderNoteEditor(state: ExplorerViewState): string {
                 <button type="button" class="v2n-chip" data-md-insert="\n- [ ] ">Tâche</button>
                 <button type="button" class="v2n-chip" data-md-insert="**texte**">Gras</button>
                 <button type="button" class="v2n-chip" data-md-insert="\`code\`">Code</button>
-                <span class="v2n-muted v2n-desktop-only">Raccourci : Ctrl/Cmd+S pour enregistrer</span>
+                <span class="v2n-muted v2n-desktop-only">Raccourci : Ctrl+S pour enregistrer</span>
               </div>
 
               <div class="${state.editorTab === 'split' ? 'v2n-split-pane' : ''}">
@@ -197,7 +330,7 @@ function renderNoteEditor(state: ExplorerViewState): string {
               <div class="v2n-actions-row">
                 <button type="submit" class="v2n-icon-btn v2n-icon-btn--primary">
                   <ds-icon type="ok"></ds-icon>
-                  <span>Enregistrer & committer</span>
+                  <span>Enregistrer &amp; committer</span>
                 </button>
               </div>
             </form>
@@ -247,6 +380,9 @@ export function renderExplorerView(state: ExplorerViewState): string {
   if (state.activeConflict) {
     return renderConflictResolver(state);
   }
+  if (state.openAudio) {
+    return renderAudioViewer(state);
+  }
   if (state.openNote) {
     return renderNoteEditor(state);
   }
@@ -280,10 +416,22 @@ export function renderExplorerView(state: ExplorerViewState): string {
     }
 
     <section class="v2n-card v2n-stack">
-      ${renderBreadcrumb(state.currentDir)}
+      <div class="v2n-list-header">
+        ${renderBreadcrumb(state.currentDir)}
+        ${
+          state.isDesktop
+            ? `
+              <button id="v2n-open-vault-folder" type="button" class="v2n-icon-btn">
+                <ds-icon type="folder-open"></ds-icon>
+                <span>Ouvrir dans l'Explorateur</span>
+              </button>
+            `
+            : ''
+        }
+      </div>
 
       <form id="v2n-search-form" class="v2n-inline-form">
-        <ds-field label="Rechercher dans le dépôt (Ctrl/Cmd+K)">
+        <ds-field label="Rechercher dans le dépôt (Ctrl+K)">
           <input
             id="v2n-search-input"
             type="search"
@@ -300,7 +448,7 @@ export function renderExplorerView(state: ExplorerViewState): string {
       <div class="v2n-actions-row">
         <button id="v2n-new-dir-btn" type="button" class="v2n-icon-btn">
           <ds-icon type="folder"></ds-icon>
-          <span>Nouveau dossier</span>
+          <span>Nouveau dossier / thème</span>
         </button>
         <button id="v2n-new-note-btn" type="button" class="v2n-icon-btn v2n-icon-btn--primary">
           <ds-icon type="plus"></ds-icon>
@@ -312,8 +460,8 @@ export function renderExplorerView(state: ExplorerViewState): string {
         state.creatingKind === 'dir'
           ? `
             <form id="v2n-create-dir-form" class="v2n-subform">
-              <ds-field label="Nom du dossier">
-                <input name="dirName" type="text" placeholder="ex: Theme-B" required />
+              <ds-field label="Nom du dossier / thème">
+                <input name="dirName" type="text" placeholder="ex: Projets" required />
               </ds-field>
               <div class="v2n-actions-row">
                 <button type="submit" class="v2n-icon-btn v2n-icon-btn--primary">Créer</button>
@@ -324,12 +472,14 @@ export function renderExplorerView(state: ExplorerViewState): string {
           : state.creatingKind === 'note'
             ? `
               <form id="v2n-create-note-form" class="v2n-subform">
-                <ds-field label="Titre de la note">
-                  <input name="title" type="text" placeholder="ex: Idées projet" required />
-                </ds-field>
-                <ds-field label="Nom du fichier (.md)">
-                  <input name="filename" type="text" placeholder="ex: idees-projet.md" required />
-                </ds-field>
+                <div class="v2n-grid-2">
+                  <ds-field label="Titre de la note">
+                    <input id="v2n-new-note-title" name="title" type="text" placeholder="ex: Idées projet" required />
+                  </ds-field>
+                  <ds-field label="Nom du fichier (.md)">
+                    <input id="v2n-new-note-filename" name="filename" type="text" placeholder="idees-projet.md" required />
+                  </ds-field>
+                </div>
                 <div class="v2n-actions-row">
                   <button type="submit" class="v2n-icon-btn v2n-icon-btn--primary">Créer</button>
                   <button type="button" class="v2n-icon-btn" data-cancel-subform>Annuler</button>
@@ -387,25 +537,43 @@ export function renderExplorerView(state: ExplorerViewState): string {
           : state.entries.length === 0
             ? '<p class="v2n-muted">Ce dossier est vide.</p>'
             : state.entries
-                .map(
-                  (entry) => `
+                .map((entry) => {
+                  const audio = entry.kind !== 'directory' && isAudioPath(entry.relative_path);
+                  const icon =
+                    entry.kind === 'directory' ? 'folder' : audio ? 'play' : 'doc';
+                  const openAttr =
+                    entry.kind === 'directory'
+                      ? `data-open-dir="${escapeHtml(entry.relative_path)}"`
+                      : audio
+                        ? `data-open-audio="${escapeHtml(entry.relative_path)}"`
+                        : `data-open-note="${escapeHtml(entry.relative_path)}"`;
+                  return `
                     <div class="v2n-entry-row">
-                      <button
-                        type="button"
-                        class="v2n-entry-main"
-                        ${
-                          entry.kind === 'directory'
-                            ? `data-open-dir="${escapeHtml(entry.relative_path)}"`
-                            : `data-open-note="${escapeHtml(entry.relative_path)}"`
-                        }
-                      >
-                        <ds-icon type="${entry.kind === 'directory' ? 'folder' : 'doc'}"></ds-icon>
+                      <button type="button" class="v2n-entry-main" ${openAttr}>
+                        <ds-icon type="${icon}"></ds-icon>
                         <span>${escapeHtml(entry.name)}</span>
+                        ${audio ? '<ds-badge type="info">Audio</ds-badge>' : ''}
                       </button>
                       <div class="v2n-entry-actions">
+                        ${
+                          audio
+                            ? `
+                              <button
+                                type="button"
+                                class="v2n-icon-btn"
+                                title="Transcrire avec l'IA"
+                                aria-label="Transcrire ${escapeHtml(entry.name)} avec l'IA"
+                                data-transcribe-audio="${escapeHtml(entry.relative_path)}"
+                              >
+                                <ds-icon type="arrows-cw"></ds-icon>
+                              </button>
+                            `
+                            : ''
+                        }
                         <button
                           type="button"
                           class="v2n-icon-btn"
+                          title="Déplacer ou renommer"
                           aria-label="Déplacer ou renommer ${escapeHtml(entry.name)}"
                           data-move-entry="${escapeHtml(entry.relative_path)}"
                         >
@@ -414,6 +582,7 @@ export function renderExplorerView(state: ExplorerViewState): string {
                         <button
                           type="button"
                           class="v2n-icon-btn v2n-icon-btn--danger"
+                          title="Supprimer"
                           aria-label="Supprimer ${escapeHtml(entry.name)}"
                           data-delete-entry="${escapeHtml(entry.relative_path)}"
                         >
@@ -421,8 +590,8 @@ export function renderExplorerView(state: ExplorerViewState): string {
                         </button>
                       </div>
                     </div>
-                  `,
-                )
+                  `;
+                })
                 .join('')
       }
     </section>
@@ -434,6 +603,13 @@ export function bindExplorerEvents(
   state: ExplorerViewState,
   handlers: ExplorerHandlers,
 ): void {
+  container.querySelectorAll<HTMLButtonElement>('[data-transcribe-audio]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rel = btn.dataset.transcribeAudio;
+      if (rel) handlers.onTranscribeAudio(rel);
+    });
+  });
+
   if (state.activeConflict) {
     const conflictPath = state.activeConflict.conflict_copy_path;
     container
@@ -463,6 +639,23 @@ export function bindExplorerEvents(
           merged_markdown: merged,
         });
       });
+    return;
+  }
+
+  if (state.openAudio) {
+    const relPath = state.openAudio.relativePath;
+    container
+      .querySelector<HTMLButtonElement>('#v2n-close-audio')
+      ?.addEventListener('click', () => handlers.onCloseAudio());
+    container
+      .querySelector<HTMLButtonElement>('#v2n-delete-open-audio')
+      ?.addEventListener('click', () =>
+        handlers.onDeleteEntry({
+          relative_path: relPath,
+          name: relPath.split('/').pop() ?? relPath,
+          kind: 'other_file',
+        }),
+      );
     return;
   }
 
@@ -530,6 +723,10 @@ export function bindExplorerEvents(
     return;
   }
 
+  container
+    .querySelector<HTMLButtonElement>('#v2n-open-vault-folder')
+    ?.addEventListener('click', () => handlers.onOpenVaultFolder());
+
   container.querySelectorAll<HTMLButtonElement>('[data-open-conflict]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const found = state.conflicts.find((c) => c.conflict_copy_path === btn.dataset.openConflict);
@@ -580,6 +777,20 @@ export function bindExplorerEvents(
       if (name) handlers.onConfirmCreateDir(name);
     });
 
+  // Auto-remplissage du nom de fichier .md depuis le titre
+  const titleField = container.querySelector<HTMLInputElement>('#v2n-new-note-title');
+  const fileField = container.querySelector<HTMLInputElement>('#v2n-new-note-filename');
+  let filenameManuallyEdited = false;
+  fileField?.addEventListener('input', () => {
+    filenameManuallyEdited = fileField.value.trim().length > 0;
+  });
+  titleField?.addEventListener('input', () => {
+    if (!filenameManuallyEdited && fileField) {
+      const val = titleField.value.trim();
+      fileField.value = val ? `${slugifyFilename(val)}.md` : '';
+    }
+  });
+
   container
     .querySelector<HTMLFormElement>('#v2n-create-note-form')
     ?.addEventListener('submit', (ev) => {
@@ -587,6 +798,9 @@ export function bindExplorerEvents(
       const fd = new FormData(ev.currentTarget as HTMLFormElement);
       const title = String(fd.get('title') ?? '').trim();
       let filename = String(fd.get('filename') ?? '').trim();
+      if (!filename && title) {
+        filename = `${slugifyFilename(title)}.md`;
+      }
       if (filename && !filename.toLowerCase().endsWith('.md')) {
         filename = `${filename}.md`;
       }
@@ -614,6 +828,13 @@ export function bindExplorerEvents(
     btn.addEventListener('click', () => {
       const rel = btn.dataset.openNote;
       if (rel) handlers.onOpenNote(rel);
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-open-audio]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rel = btn.dataset.openAudio;
+      if (rel) handlers.onOpenAudio(rel);
     });
   });
 

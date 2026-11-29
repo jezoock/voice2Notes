@@ -25,7 +25,9 @@ voice2notes-sync-engine = { path = "../../core/sync-engine" }
 voice2notes-workflow-engine = { path = "../../core/workflow-engine" }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
+tauri-plugin-dialog = "2"
 
 [profile.release]
 opt-level = "s"
