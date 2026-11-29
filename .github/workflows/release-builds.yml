@@ -49,7 +49,7 @@ jobs:
         run: |
           if [ ! -f app/vendor/dot-stash-0.2.0.tgz ]; then
             mkdir -p app/vendor
-            curl -fsSL -o app/vendor/dot-stash-0.2.0.tgz \
+            curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o app/vendor/dot-stash-0.2.0.tgz \
               https://github.com/jezoock/dot-stash/releases/download/v0.2.0/dot-stash-0.2.0.tgz
           fi
 
@@ -161,7 +161,7 @@ jobs:
         run: |
           if [ ! -f app/vendor/dot-stash-0.2.0.tgz ]; then
             mkdir -p app/vendor
-            curl -fsSL -o app/vendor/dot-stash-0.2.0.tgz \
+            curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o app/vendor/dot-stash-0.2.0.tgz \
               https://github.com/jezoock/dot-stash/releases/download/v0.2.0/dot-stash-0.2.0.tgz
           fi
 
