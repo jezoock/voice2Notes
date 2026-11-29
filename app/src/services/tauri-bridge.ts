@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  AiCleanedCapture,
   AppConfig,
   AppStatus,
   ApplyProposalReport,
@@ -11,15 +12,19 @@ import type {
   FinishSessionResponse,
   GitCommitSummary,
   LlmProbeReport,
+  LlmUsageSummary,
   MultiSyncReport,
   NoteDocument,
   NoteFrontmatter,
   PendingProposalBundle,
   ProposalPreview,
+  SavedAudioCapture,
   SearchHit,
   SearchQuery,
   SemanticIndexReport,
   SemanticSearchHit,
+  StoreCaptureRequest,
+  StoredCaptureReport,
   UtteranceStepResponse,
   VaultEntry,
   WorkflowCatalogResponse,
@@ -725,4 +730,111 @@ export async function semanticSearch(
     snippet: d.body.split('\n')[0] ?? '',
     similarity: 0.92,
   }));
+}
+
+export async function getLlmUsage(): Promise<LlmUsageSummary> {
+  if (isTauriRuntime()) {
+    return invoke<LlmUsageSummary>('get_llm_usage');
+  }
+  return {
+    total_requests: 0,
+    total_prompt_tokens: 0,
+    total_completion_tokens: 0,
+    total_tokens: 0,
+    total_failovers: 0,
+    total_rate_limits: 0,
+    by_model: [],
+    updated_at: null,
+  };
+}
+
+export async function resetLlmUsage(): Promise<LlmUsageSummary> {
+  if (isTauriRuntime()) {
+    return invoke<LlmUsageSummary>('reset_llm_usage');
+  }
+  return getLlmUsage();
+}
+
+export async function saveTempAudioCapture(
+  audioBase64: string,
+  mimeType: string,
+): Promise<SavedAudioCapture> {
+  if (isTauriRuntime()) {
+    return invoke<SavedAudioCapture>('save_temp_audio_capture', {
+      audioBase64,
+      mimeType,
+    });
+  }
+  return {
+    audio_file_path: 'demo-capture.webm',
+    mime_type: mimeType,
+    size_bytes: Math.floor((audioBase64.length * 3) / 4),
+  };
+}
+
+export async function discardTempAudioCapture(audioFilePath: string | null): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke('discard_temp_audio_capture', { audioFilePath });
+  }
+}
+
+export async function processCapturedRecordingWithAi(
+  audioFilePath: string | null,
+  mimeType: string | null,
+  rawTranscript: string | null,
+): Promise<AiCleanedCapture> {
+  if (isTauriRuntime()) {
+    return invoke<AiCleanedCapture>('process_captured_recording_with_ai', {
+      audioFilePath,
+      mimeType,
+      rawTranscript,
+    });
+  }
+  const text = rawTranscript?.trim() || 'Transcription de démonstration générée depuis l’audio.';
+  return {
+    raw_transcript: text,
+    cleaned_markdown: `# Note vocale nettoyée\n\n- ${text}`,
+    suggested_title: 'Note vocale nettoyée',
+    suggested_theme: 'Theme-A',
+    suggested_tags: ['voix'],
+    endpoint_used: 'primary_local',
+    model_used: 'demo/gemini-2.5-flash',
+  };
+}
+
+export async function storeCapturedRecording(
+  request: StoreCaptureRequest,
+): Promise<StoredCaptureReport> {
+  if (isTauriRuntime()) {
+    return invoke<StoredCaptureReport>('store_captured_recording', { request });
+  }
+  const theme = request.theme.trim() || 'Notes';
+  const createdTheme = !demoDirs.has(theme);
+  demoDirs.add(theme);
+  const slug =
+    request.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'note-vocale';
+  const relPath = `${theme}/${slug}.md`;
+  const now = new Date().toISOString();
+  demoNotes.set(relPath, {
+    relative_path: relPath,
+    frontmatter: {
+      id: `demo-${Date.now()}`,
+      title: request.title,
+      theme,
+      tags: request.tags,
+      created_at: now,
+      updated_at: now,
+      source: 'voice',
+    },
+    body: request.markdown_body,
+  });
+  return {
+    note_path: relPath,
+    theme,
+    created_theme: createdTheme,
+    saved_audio_path: request.keep_audio_file && request.audio_file_path ? '_recordings/demo.webm' : null,
+  };
 }

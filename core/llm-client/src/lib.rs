@@ -6,6 +6,7 @@
 pub mod config;
 pub mod router;
 pub mod types;
+pub mod usage;
 
 pub use config::{
     CompetencyPolicy, EndpointSource, FailoverRouterConfig, FreeLlmInstanceConfig,
@@ -22,3 +23,4 @@ pub use types::{
     TextToSpeechRequest, TextToSpeechResponse, TokenUsage, ToolCall, ToolCallFunction, ToolChoice,
     ToolDefinition, ToolFunctionDefinition,
 };
+pub use usage::{LlmUsageStore, LlmUsageSummary, ModelUsageStats};

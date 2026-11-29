@@ -41,6 +41,7 @@ export async function startNativeListening(
   language: string,
   wakeWord: string,
   recordAudioBackup = true,
+  enableLiveStt = false,
 ): Promise<NativeRecorderStatus> {
   if (!isTauriRuntime()) {
     return {
@@ -51,7 +52,7 @@ export async function startNativeListening(
     };
   }
   return invoke<NativeRecorderStatus>('plugin:voice|start_listening', {
-    payload: { language, wakeWord, recordAudioBackup },
+    payload: { language, wakeWord, recordAudioBackup, enableLiveStt },
   });
 }
 

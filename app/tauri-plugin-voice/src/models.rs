@@ -7,6 +7,8 @@ pub struct StartListeningRequest {
     pub wake_word: String,
     #[serde(default = "default_record_audio")]
     pub record_audio_backup: bool,
+    #[serde(default)]
+    pub enable_live_stt: bool,
 }
 
 fn default_record_audio() -> bool {
@@ -17,6 +19,7 @@ fn default_record_audio() -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct RecorderStatus {
     pub listening: bool,
+    #[serde(default)]
     pub audio_file_path: Option<String>,
     pub permission_granted: bool,
     pub platform_supported: bool,
@@ -25,7 +28,9 @@ pub struct RecorderStatus {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StopListeningResponse {
+    #[serde(default)]
     pub audio_file_path: Option<String>,
+    #[serde(default)]
     pub duration_ms: u64,
 }
 

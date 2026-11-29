@@ -8,10 +8,11 @@ use crate::types::{
     ModelExecutionStatus, ModelListResponse, RoutedCompletion, TextToSpeechRequest,
     TextToSpeechResponse,
 };
+use crate::usage::LlmUsageStore;
 use reqwest::multipart::{Form, Part};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -123,6 +124,7 @@ pub struct FreeLlmRouter {
     config: FailoverRouterConfig,
     http: Client,
     breaker: PrimaryCircuitBreaker,
+    usage_store: Option<Arc<LlmUsageStore>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,7 +139,13 @@ impl FreeLlmRouter {
             config,
             http,
             breaker: PrimaryCircuitBreaker::new(),
+            usage_store: None,
         })
+    }
+
+    pub fn with_usage_store(mut self, store: Arc<LlmUsageStore>) -> Self {
+        self.usage_store = Some(store);
+        self
     }
 
     pub fn config(&self) -> &FailoverRouterConfig {
@@ -267,6 +275,7 @@ impl FreeLlmRouter {
     ) -> Result<RoutedCompletion, LlmError> {
         let primary = &self.config.primary_local;
         let cooldown = Duration::from_secs(self.config.primary_cooldown_secs);
+        let mut tripped_from_primary = false;
 
         if primary.enabled && !self.breaker.is_open() {
             let diag = self.probe_instance(primary).await;
@@ -275,7 +284,10 @@ impl FreeLlmRouter {
                     .send_chat(primary, EndpointSource::PrimaryLocal, request)
                     .await
                 {
-                    Ok(result) => return Ok(result),
+                    Ok(result) => {
+                        self.record_chat_ok(&result, &request.model);
+                        return Ok(result);
+                    }
                     Err(LlmError::UpstreamHttp { status, body, .. })
                         if should_failover_http(
                             StatusCode::from_u16(status)
@@ -283,17 +295,34 @@ impl FreeLlmRouter {
                             &body,
                         ) =>
                     {
+                        if let Some(store) = &self.usage_store {
+                            store.record_error(
+                                EndpointSource::PrimaryLocal,
+                                &request.model,
+                                status == 429 || body.to_lowercase().contains("quota"),
+                            );
+                        }
                         tracing::warn!(
                             status,
                             "instance FreeLLMAPI locale épuisée ou indisponible, bascule vers backup"
                         );
                         self.breaker.trip(cooldown);
+                        tripped_from_primary = true;
                     }
                     Err(LlmError::Network(err)) => {
+                        if let Some(store) = &self.usage_store {
+                            store.record_error(EndpointSource::PrimaryLocal, &request.model, false);
+                        }
                         tracing::warn!(%err, "instance FreeLLMAPI locale injoignable, bascule vers backup");
                         self.breaker.trip(cooldown);
+                        tripped_from_primary = true;
                     }
-                    Err(other) => return Err(other),
+                    Err(other) => {
+                        if let Some(store) = &self.usage_store {
+                            store.record_error(EndpointSource::PrimaryLocal, &request.model, false);
+                        }
+                        return Err(other);
+                    }
                 }
             } else {
                 tracing::info!(
@@ -302,6 +331,7 @@ impl FreeLlmRouter {
                     "aucun modèle compétent ready sur l'instance locale, bascule vers backup"
                 );
                 self.breaker.trip(cooldown);
+                tripped_from_primary = true;
             }
         }
 
@@ -312,7 +342,15 @@ impl FreeLlmRouter {
                     .send_chat(backup, EndpointSource::BackupServer, request)
                     .await
                 {
-                    Ok(result) => return Ok(result),
+                    Ok(result) => {
+                        if tripped_from_primary {
+                            if let Some(store) = &self.usage_store {
+                                store.record_failover();
+                            }
+                        }
+                        self.record_chat_ok(&result, &request.model);
+                        return Ok(result);
+                    }
                     Err(LlmError::UpstreamHttp { status, body, .. })
                         if should_failover_http(
                             StatusCode::from_u16(status)
@@ -320,10 +358,27 @@ impl FreeLlmRouter {
                             &body,
                         ) =>
                     {
+                        if let Some(store) = &self.usage_store {
+                            store.record_error(
+                                EndpointSource::BackupServer,
+                                &request.model,
+                                status == 429 || body.to_lowercase().contains("quota"),
+                            );
+                        }
                         return Err(LlmError::OfflineOrExhausted);
                     }
-                    Err(LlmError::Network(_)) => return Err(LlmError::OfflineOrExhausted),
-                    Err(other) => return Err(other),
+                    Err(LlmError::Network(_)) => {
+                        if let Some(store) = &self.usage_store {
+                            store.record_error(EndpointSource::BackupServer, &request.model, false);
+                        }
+                        return Err(LlmError::OfflineOrExhausted);
+                    }
+                    Err(other) => {
+                        if let Some(store) = &self.usage_store {
+                            store.record_error(EndpointSource::BackupServer, &request.model, false);
+                        }
+                        return Err(other);
+                    }
                 }
             }
         }
@@ -339,25 +394,49 @@ impl FreeLlmRouter {
     ) -> Result<AudioTranscriptionResponse, LlmError> {
         let primary = &self.config.primary_local;
         let cooldown = Duration::from_secs(self.config.primary_cooldown_secs);
+        let audio_len = request.audio_bytes.len() as u64;
+        let mut tripped_from_primary = false;
 
         if primary.enabled && !self.breaker.is_open() {
             match self
                 .send_transcription(primary, EndpointSource::PrimaryLocal, request)
                 .await
             {
-                Ok(resp) => return Ok(resp),
+                Ok(resp) => {
+                    if let Some(store) = &self.usage_store {
+                        let model = resp.routed_via.as_deref().unwrap_or(&request.model);
+                        store.record_transcription_success(
+                            EndpointSource::PrimaryLocal,
+                            model,
+                            audio_len,
+                        );
+                    }
+                    return Ok(resp);
+                }
                 Err(LlmError::UpstreamHttp { status, body, .. })
                     if should_failover_http(
                         StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                         &body,
                     ) =>
                 {
+                    if let Some(store) = &self.usage_store {
+                        store.record_error(
+                            EndpointSource::PrimaryLocal,
+                            &request.model,
+                            status == 429,
+                        );
+                    }
                     tracing::warn!(status, "STT FreeLLMAPI local épuisé, bascule vers backup");
                     self.breaker.trip(cooldown);
+                    tripped_from_primary = true;
                 }
                 Err(LlmError::Network(err)) => {
+                    if let Some(store) = &self.usage_store {
+                        store.record_error(EndpointSource::PrimaryLocal, &request.model, false);
+                    }
                     tracing::warn!(%err, "STT FreeLLMAPI local injoignable, bascule vers backup");
                     self.breaker.trip(cooldown);
+                    tripped_from_primary = true;
                 }
                 Err(other) => return Err(other),
             }
@@ -368,13 +447,33 @@ impl FreeLlmRouter {
                 .send_transcription(backup, EndpointSource::BackupServer, request)
                 .await
             {
-                Ok(resp) => return Ok(resp),
+                Ok(resp) => {
+                    if let Some(store) = &self.usage_store {
+                        if tripped_from_primary {
+                            store.record_failover();
+                        }
+                        let model = resp.routed_via.as_deref().unwrap_or(&request.model);
+                        store.record_transcription_success(
+                            EndpointSource::BackupServer,
+                            model,
+                            audio_len,
+                        );
+                    }
+                    return Ok(resp);
+                }
                 Err(LlmError::UpstreamHttp { status, body, .. })
                     if should_failover_http(
                         StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                         &body,
                     ) =>
                 {
+                    if let Some(store) = &self.usage_store {
+                        store.record_error(
+                            EndpointSource::BackupServer,
+                            &request.model,
+                            status == 429,
+                        );
+                    }
                     return Err(LlmError::OfflineOrExhausted);
                 }
                 Err(LlmError::Network(_)) => return Err(LlmError::OfflineOrExhausted),
@@ -392,23 +491,48 @@ impl FreeLlmRouter {
     ) -> Result<EmbeddingsResponse, LlmError> {
         let primary = &self.config.primary_local;
         let cooldown = Duration::from_secs(self.config.primary_cooldown_secs);
+        let est_tokens: u64 = request
+            .input
+            .iter()
+            .map(|s| ((s.len() as u64) / 4).max(1))
+            .sum();
+        let mut tripped_from_primary = false;
 
         if primary.enabled && !self.breaker.is_open() {
             match self
                 .send_embeddings(primary, EndpointSource::PrimaryLocal, request)
                 .await
             {
-                Ok(resp) => return Ok(resp),
+                Ok(resp) => {
+                    if let Some(store) = &self.usage_store {
+                        let model = resp.routed_via.as_deref().unwrap_or(&request.model);
+                        store.record_embeddings_success(
+                            EndpointSource::PrimaryLocal,
+                            model,
+                            est_tokens,
+                        );
+                    }
+                    return Ok(resp);
+                }
                 Err(LlmError::UpstreamHttp { status, body, .. })
                     if should_failover_http(
                         StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                         &body,
                     ) =>
                 {
+                    if let Some(store) = &self.usage_store {
+                        store.record_error(
+                            EndpointSource::PrimaryLocal,
+                            &request.model,
+                            status == 429,
+                        );
+                    }
                     self.breaker.trip(cooldown);
+                    tripped_from_primary = true;
                 }
                 Err(LlmError::Network(_)) => {
                     self.breaker.trip(cooldown);
+                    tripped_from_primary = true;
                 }
                 Err(other) => return Err(other),
             }
@@ -419,7 +543,20 @@ impl FreeLlmRouter {
                 .send_embeddings(backup, EndpointSource::BackupServer, request)
                 .await
             {
-                Ok(resp) => return Ok(resp),
+                Ok(resp) => {
+                    if let Some(store) = &self.usage_store {
+                        if tripped_from_primary {
+                            store.record_failover();
+                        }
+                        let model = resp.routed_via.as_deref().unwrap_or(&request.model);
+                        store.record_embeddings_success(
+                            EndpointSource::BackupServer,
+                            model,
+                            est_tokens,
+                        );
+                    }
+                    return Ok(resp);
+                }
                 Err(LlmError::UpstreamHttp { status, body, .. })
                     if should_failover_http(
                         StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
@@ -443,13 +580,24 @@ impl FreeLlmRouter {
     ) -> Result<TextToSpeechResponse, LlmError> {
         let primary = &self.config.primary_local;
         let cooldown = Duration::from_secs(self.config.primary_cooldown_secs);
+        let mut tripped_from_primary = false;
 
         if primary.enabled && !self.breaker.is_open() {
             match self
                 .send_tts(primary, EndpointSource::PrimaryLocal, request)
                 .await
             {
-                Ok(resp) => return Ok(resp),
+                Ok(resp) => {
+                    if let Some(store) = &self.usage_store {
+                        let model = resp.routed_via.as_deref().unwrap_or(&request.model);
+                        store.record_tts_success(
+                            EndpointSource::PrimaryLocal,
+                            model,
+                            resp.audio_bytes.len() as u64,
+                        );
+                    }
+                    return Ok(resp);
+                }
                 Err(LlmError::UpstreamHttp { status, body, .. })
                     if should_failover_http(
                         StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
@@ -457,9 +605,11 @@ impl FreeLlmRouter {
                     ) =>
                 {
                     self.breaker.trip(cooldown);
+                    tripped_from_primary = true;
                 }
                 Err(LlmError::Network(_)) => {
                     self.breaker.trip(cooldown);
+                    tripped_from_primary = true;
                 }
                 Err(other) => return Err(other),
             }
@@ -470,7 +620,20 @@ impl FreeLlmRouter {
                 .send_tts(backup, EndpointSource::BackupServer, request)
                 .await
             {
-                Ok(resp) => return Ok(resp),
+                Ok(resp) => {
+                    if let Some(store) = &self.usage_store {
+                        if tripped_from_primary {
+                            store.record_failover();
+                        }
+                        let model = resp.routed_via.as_deref().unwrap_or(&request.model);
+                        store.record_tts_success(
+                            EndpointSource::BackupServer,
+                            model,
+                            resp.audio_bytes.len() as u64,
+                        );
+                    }
+                    return Ok(resp);
+                }
                 Err(LlmError::UpstreamHttp { status, body, .. })
                     if should_failover_http(
                         StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
@@ -485,6 +648,20 @@ impl FreeLlmRouter {
         }
 
         Err(LlmError::OfflineOrExhausted)
+    }
+
+    fn record_chat_ok(&self, completion: &RoutedCompletion, requested_model: &str) {
+        let Some(store) = &self.usage_store else {
+            return;
+        };
+        let model = completion
+            .response
+            .model
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .or(completion.routed_via.as_deref())
+            .unwrap_or(requested_model);
+        store.record_chat_success(completion.source, model, completion.response.usage.as_ref());
     }
 
     async fn send_embeddings(

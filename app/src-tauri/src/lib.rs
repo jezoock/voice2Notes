@@ -101,6 +101,12 @@ pub fn run() {
             commands::assistant_ask,
             commands::semantic_reindex,
             commands::semantic_search,
+            commands::get_llm_usage,
+            commands::reset_llm_usage,
+            commands::save_temp_audio_capture,
+            commands::discard_temp_audio_capture,
+            commands::process_captured_recording_with_ai,
+            commands::store_captured_recording,
         ])
         .run(tauri::generate_context!())
         .expect("erreur lors du lancement de l'application voice2Notes");

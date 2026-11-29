@@ -22,6 +22,7 @@ class StartListeningArgs {
     var language: String = "fr"
     var wakeWord: String = "Application"
     var recordAudioBackup: Boolean = true
+    var enableLiveStt: Boolean = false
 }
 
 @InvokeArg
@@ -78,7 +79,12 @@ class VoiceRecorderPlugin(private val activity: Activity) : Plugin(activity), Vo
     }
 
     private fun beginRecording(args: StartListeningArgs, invoke: Invoke) {
-        VoiceForegroundService.start(activity, args.language, args.recordAudioBackup)
+        VoiceForegroundService.start(
+            activity,
+            args.language,
+            args.recordAudioBackup,
+            args.enableLiveStt
+        )
         invoke.resolve(buildStatusObject(listening = true))
     }
 
@@ -89,9 +95,11 @@ class VoiceRecorderPlugin(private val activity: Activity) : Plugin(activity), Vo
         } else {
             0L
         }
-        VoiceForegroundService.stop(activity)
+        val audioPath = VoiceForegroundService.stopAndFinalize(activity)
         val ret = JSObject().apply {
-            put("audioFilePath", VoiceEventBus.lastAudioPath)
+            if (audioPath != null) {
+                put("audioFilePath", audioPath)
+            }
             put("durationMs", durationMs)
         }
         invoke.resolve(ret)
