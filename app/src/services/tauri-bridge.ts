@@ -250,8 +250,18 @@ export async function feedDictationUtterance(utterance: string): Promise<Utteran
 }
 
 export async function finishAndOrganizeSession(): Promise<FinishSessionResponse> {
+  return finishAndOrganizeWithAudio(null, false);
+}
+
+export async function finishAndOrganizeWithAudio(
+  audioFilePath: string | null,
+  useHighAccuracyStt: boolean,
+): Promise<FinishSessionResponse> {
   if (isTauriRuntime()) {
-    return invoke<FinishSessionResponse>('finish_and_organize_session');
+    return invoke<FinishSessionResponse>('finish_and_organize_with_audio', {
+      audioFilePath,
+      useHighAccuracyStt,
+    });
   }
   const session = demoSession;
   demoSession = null;

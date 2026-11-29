@@ -1,0 +1,98 @@
+import { addPluginListener, invoke, type PluginListener } from '@tauri-apps/api/core';
+import { isTauriRuntime } from './tauri-bridge';
+
+export interface NativeRecorderStatus {
+  listening: boolean;
+  audioFilePath: string | null;
+  permissionGranted: boolean;
+  platformSupported: boolean;
+}
+
+export interface NativeStopResponse {
+  audioFilePath: string | null;
+  durationMs: number;
+}
+
+export interface NativeUtteranceEvent {
+  text: string;
+  isFinal: boolean;
+}
+
+export interface NativeStateEvent {
+  listening: boolean;
+  audioFilePath: string | null;
+}
+
+export type AndroidShortcutTarget = 'assistant' | 'accessibility' | 'app_details';
+
+export async function getNativeRecorderStatus(): Promise<NativeRecorderStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      listening: false,
+      audioFilePath: null,
+      permissionGranted: false,
+      platformSupported: false,
+    };
+  }
+  return invoke<NativeRecorderStatus>('plugin:voice|get_recorder_status');
+}
+
+export async function startNativeListening(
+  language: string,
+  wakeWord: string,
+  recordAudioBackup = true,
+): Promise<NativeRecorderStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      listening: false,
+      audioFilePath: null,
+      permissionGranted: false,
+      platformSupported: false,
+    };
+  }
+  return invoke<NativeRecorderStatus>('plugin:voice|start_listening', {
+    payload: { language, wakeWord, recordAudioBackup },
+  });
+}
+
+export async function stopNativeListening(): Promise<NativeStopResponse> {
+  if (!isTauriRuntime()) {
+    return { audioFilePath: null, durationMs: 0 };
+  }
+  return invoke<NativeStopResponse>('plugin:voice|stop_listening');
+}
+
+export async function triggerNativeHaptic(cue: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke('plugin:voice|trigger_haptic', { payload: { cue } });
+  } catch {
+    // Silencieux sur desktop ou appareil sans vibreur
+  }
+}
+
+export async function openAndroidShortcutSettings(target: AndroidShortcutTarget): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  const res = await invoke<{ ok: boolean }>('plugin:voice|open_shortcut_settings', {
+    payload: { target },
+  });
+  return res.ok;
+}
+
+export async function subscribeNativeVoiceEvents(handlers: {
+  onUtterance: (event: NativeUtteranceEvent) => void;
+  onStateChanged: (event: NativeStateEvent) => void;
+}): Promise<PluginListener[]> {
+  if (!isTauriRuntime()) return [];
+  const l1 = await addPluginListener<NativeUtteranceEvent>(
+    'voice',
+    'utterance',
+    handlers.onUtterance,
+  );
+  const l2 = await addPluginListener<NativeStateEvent>(
+    'voice',
+    'recordingStateChanged',
+    handlers.onStateChanged,
+  );
+  return [l1, l2];
+}

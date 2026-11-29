@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="toggle_dictaphone"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_btn_speak_now"
+        android:shortcutShortLabel="@string/v2n_shortcut_short"
+        android:shortcutLongLabel="@string/v2n_shortcut_label">
+        <intent
+            android:action="com.jezoock.voice2notes.ACTION_TOGGLE_RECORDING"
+            android:targetClass="com.jezoock.voice2notes.voice.VoiceShortcutActivity" />
+    </shortcut>
+</shortcuts>

@@ -7,7 +7,7 @@ members = [
     "core/sync-engine",
     "core/workflow-engine",
 ]
-exclude = ["app/src-tauri"]
+exclude = ["app/src-tauri", "app/tauri-plugin-voice"]
 
 [workspace.package]
 version = "0.1.0"
