@@ -5,10 +5,23 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      target:
+        description: "Cible à compiler (windows pour itérer vite, all pour tout)"
+        required: false
+        default: "windows"
+        type: choice
+        options:
+          - windows
+          - all
+          - android
+          - linux
+          - macos
 
 jobs:
   android-apk:
     name: Android APK (arm64-v8a)
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'android'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -122,18 +135,48 @@ jobs:
           path: dist-android/voice2notes-arm64-release-signed.apk
           if-no-files-found: error
 
+  plan:
+    name: Select Build Targets
+    runs-on: ubuntu-latest
+    outputs:
+      desktop_matrix: ${{ steps.matrix.outputs.desktop_matrix }}
+      run_desktop: ${{ steps.matrix.outputs.run_desktop }}
+    steps:
+      - id: matrix
+        shell: bash
+        run: |
+          TARGET="${{ github.event_name == 'push' && 'all' || inputs.target || 'windows' }}"
+          case "$TARGET" in
+            windows)
+              echo 'desktop_matrix=[{"platform":"windows-latest","args":""}]' >> "$GITHUB_OUTPUT"
+              echo 'run_desktop=true' >> "$GITHUB_OUTPUT"
+              ;;
+            linux)
+              echo 'desktop_matrix=[{"platform":"ubuntu-24.04","args":""}]' >> "$GITHUB_OUTPUT"
+              echo 'run_desktop=true' >> "$GITHUB_OUTPUT"
+              ;;
+            macos)
+              echo 'desktop_matrix=[{"platform":"macos-latest","args":""}]' >> "$GITHUB_OUTPUT"
+              echo 'run_desktop=true' >> "$GITHUB_OUTPUT"
+              ;;
+            android)
+              echo 'desktop_matrix=[]' >> "$GITHUB_OUTPUT"
+              echo 'run_desktop=false' >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo 'desktop_matrix=[{"platform":"ubuntu-24.04","args":""},{"platform":"windows-latest","args":""},{"platform":"macos-latest","args":""}]' >> "$GITHUB_OUTPUT"
+              echo 'run_desktop=true' >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
   desktop-builds:
     name: Desktop (${{ matrix.platform }})
+    needs: [plan]
+    if: needs.plan.outputs.run_desktop == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: ubuntu-24.04
-            args: ""
-          - platform: windows-latest
-            args: ""
-          - platform: macos-latest
-            args: ""
+        include: ${{ fromJson(needs.plan.outputs.desktop_matrix) }}
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4

@@ -157,6 +157,10 @@ impl GitRepo {
         }
         revwalk.set_sorting(Sort::TIME)?;
 
+        // libgit2 attend des séparateurs POSIX `/` même sous Windows.
+        let posix_path = crate::markdown::rel_path_to_string(rel_path);
+        let git_path = Path::new(&posix_path);
+
         let mut history = Vec::new();
         for oid_res in revwalk {
             if history.len() >= limit {
@@ -165,13 +169,13 @@ impl GitRepo {
             let oid = oid_res?;
             let commit = repo.find_commit(oid)?;
             let commit_tree = commit.tree()?;
-            let current_blob = commit_tree.get_path(rel_path).ok().map(|e| e.id());
+            let current_blob = commit_tree.get_path(git_path).ok().map(|e| e.id());
 
             let changed = if commit.parent_count() == 0 {
                 current_blob.is_some()
             } else {
                 let parent_tree = commit.parent(0)?.tree()?;
-                let parent_blob = parent_tree.get_path(rel_path).ok().map(|e| e.id());
+                let parent_blob = parent_tree.get_path(git_path).ok().map(|e| e.id());
                 current_blob != parent_blob
             };
 
@@ -225,9 +229,10 @@ impl GitRepo {
         let oid = Oid::from_str(oid_str)?;
         let commit = repo.find_commit(oid)?;
         let tree = commit.tree()?;
+        let posix_path = crate::markdown::rel_path_to_string(rel_path);
         let entry = tree
-            .get_path(rel_path)
-            .map_err(|_| VaultError::NotFound(rel_path.display().to_string()))?;
+            .get_path(Path::new(&posix_path))
+            .map_err(|_| VaultError::NotFound(posix_path.clone()))?;
         let blob = repo.find_blob(entry.id())?;
         let text = std::str::from_utf8(blob.content())
             .map_err(|e| VaultError::InvalidUtf8(e.to_string()))?;

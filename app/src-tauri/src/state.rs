@@ -13,6 +13,24 @@ const CONFIG_FILENAME: &str = "voice2notes-config.json";
 const USAGE_FILENAME: &str = "llm-usage.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopSettings {
+    #[serde(default = "default_minimize_to_tray")]
+    pub minimize_to_tray: bool,
+}
+
+fn default_minimize_to_tray() -> bool {
+    true
+}
+
+impl Default for DesktopSettings {
+    fn default() -> Self {
+        Self {
+            minimize_to_tray: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub vault_path: String,
     pub git_author: GitAuthor,
@@ -20,6 +38,8 @@ pub struct AppConfig {
     pub voice: VoiceCommandConfig,
     pub agent: AgentConfig,
     pub sync: SyncConfig,
+    #[serde(default)]
+    pub desktop: DesktopSettings,
 }
 
 impl AppConfig {
@@ -32,6 +52,7 @@ impl AppConfig {
             voice: VoiceCommandConfig::default(),
             agent: AgentConfig::default(),
             sync: SyncConfig::default(),
+            desktop: DesktopSettings::default(),
         }
     }
 }
