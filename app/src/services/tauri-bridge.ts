@@ -1,69 +1,561 @@
 import { invoke } from '@tauri-apps/api/core';
+import type {
+  AppConfig,
+  AppStatus,
+  ApplyProposalReport,
+  ClassificationProposal,
+  DictationSession,
+  FinishSessionResponse,
+  GitCommitSummary,
+  LlmProbeReport,
+  NoteDocument,
+  NoteFrontmatter,
+  PendingProposalBundle,
+  ProposalPreview,
+  SearchHit,
+  SearchQuery,
+  UtteranceStepResponse,
+  VaultEntry,
+} from '../types';
 
-export type RouterAvailability =
-  | 'primary_local_ready'
-  | 'backup_server_active'
-  | 'offline_or_exhausted';
-
-export interface AppStatus {
-  version: string;
-  platform: string;
-  llm_status: RouterAvailability;
-  sync_mode: string;
-  inbox_count: number;
-}
-
-export interface VoiceParsePreview {
-  kind: 'command' | 'dictation_text';
-  command?: { type: string; value?: string };
-  raw?: string;
-  text?: string;
-}
-
-function isTauriRuntime(): boolean {
+export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+// ============================================================================
+// Store mémoire de démonstration (actif uniquement en prévisualisation navigateur)
+// ============================================================================
+const demoConfig: AppConfig = {
+  vault_path: './vault',
+  git_author: { name: 'voice2Notes', email: 'voice2notes@local' },
+  llm: {
+    primary_local: {
+      base_url: 'http://127.0.0.1:3001/v1',
+      api_key: '',
+      enabled: true,
+      timeout_ms: 4000,
+    },
+    backup_server: {
+      base_url: '',
+      api_key: '',
+      enabled: false,
+      timeout_ms: 6000,
+    },
+    competency: {
+      default_model: 'auto:smart',
+      preferred_model_patterns: ['gemini', 'llama-3.3-70b', 'qwen'],
+      min_ready_models: 1,
+    },
+    primary_cooldown_secs: 60,
+  },
+  voice: { wake_word: 'Application', language: 'fr' },
+  agent: { model: 'auto:smart', max_tool_turns: 5, temperature: 0.2 },
+  sync: {
+    primary_mode: 'git_remote',
+    git_remote: { remote_url: '', branch: 'main', auto_push: false },
+    backup_targets: [],
+    wifi_only: false,
+  },
+};
+
+const demoNotes = new Map<string, NoteDocument>([
+  [
+    'Theme-A/projet-alpha.md',
+    {
+      relative_path: 'Theme-A/projet-alpha.md',
+      frontmatter: {
+        id: 'demo-1',
+        title: 'Projet Alpha',
+        theme: 'Theme-A',
+        tags: ['mobile', 'android'],
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        source: 'voice',
+      },
+      body: '# Projet Alpha\n\n## Idées\n\n- Déclenchement rapide en mode dictaphone\n- Stockage Git Markdown',
+    },
+  ],
+]);
+const demoDirs = new Set<string>(['_inbox', 'Theme-A']);
+let demoSession: DictationSession | null = null;
+const demoProposals: PendingProposalBundle[] = [];
+
+function demoPreviewForProposal(proposal: ClassificationProposal): ProposalPreview {
+  return {
+    proposal_id: proposal.proposal_id,
+    summary: proposal.summary,
+    target_theme: proposal.target_theme,
+    operations: proposal.operations.map((op) => ({
+      relative_path: op.relative_path,
+      action_label:
+        op.op === 'create_dir'
+          ? 'Créer le dossier'
+          : op.op === 'create_doc'
+            ? `Créer le document « ${op.title} »`
+            : op.op === 'insert_under_heading'
+              ? `Insérer sous la section « ${op.heading} »`
+              : op.op === 'append_to_doc'
+                ? 'Ajouter à la fin du document'
+                : 'Mettre à jour les tags',
+      existed_before: demoNotes.has(op.relative_path) || demoDirs.has(op.relative_path),
+      diff_lines:
+        op.op === 'create_doc'
+          ? op.content_markdown.split('\n').map((text) => ({ kind: 'added' as const, text }))
+          : op.op === 'append_to_doc' || op.op === 'insert_under_heading'
+            ? op.markdown_chunk.split('\n').map((text) => ({ kind: 'added' as const, text }))
+            : [{ kind: 'added' as const, text: op.relative_path }],
+    })),
+  };
+}
+
+// ============================================================================
+// API IPC typée
+// ============================================================================
 export async function getAppStatus(): Promise<AppStatus> {
   if (isTauriRuntime()) {
     return invoke<AppStatus>('get_app_status');
   }
+  const inboxCount = [...demoNotes.keys()].filter((k) => k.startsWith('_inbox/')).length;
   return {
     version: '0.1.0-preview',
     platform: 'web-preview',
+    vault_path: demoConfig.vault_path,
     llm_status: 'primary_local_ready',
-    sync_mode: 'git_remote',
-    inbox_count: 0,
+    sync_mode: demoConfig.sync.primary_mode,
+    inbox_count: inboxCount,
+    pending_proposals_count: demoProposals.length,
   };
 }
 
-export async function previewVoiceUtterance(
-  utterance: string,
-  wakeWord: string,
-): Promise<VoiceParsePreview> {
+export async function getConfig(): Promise<AppConfig> {
   if (isTauriRuntime()) {
-    return invoke<VoiceParsePreview>('parse_voice_utterance_preview', {
-      utterance,
-      wakeWord,
-    });
+    return invoke<AppConfig>('get_config');
   }
+  return structuredClone(demoConfig);
+}
 
+export async function saveConfig(config: AppConfig): Promise<AppConfig> {
+  if (isTauriRuntime()) {
+    return invoke<AppConfig>('save_config', { config });
+  }
+  Object.assign(demoConfig, structuredClone(config));
+  return structuredClone(demoConfig);
+}
+
+export async function probeLlmInstances(): Promise<LlmProbeReport> {
+  if (isTauriRuntime()) {
+    return invoke<LlmProbeReport>('probe_llm_instances');
+  }
+  return {
+    primary: {
+      reachable: true,
+      competent_ready: true,
+      total_ready_models: 4,
+      competent_ready_models: ['gemini-2.5-flash', 'llama-3.3-70b-versatile'],
+      error: null,
+    },
+    backup: demoConfig.llm.backup_server?.enabled
+      ? {
+          reachable: true,
+          competent_ready: true,
+          total_ready_models: 2,
+          competent_ready_models: ['gemini-2.5-pro'],
+          error: null,
+        }
+      : null,
+    availability: 'primary_local_ready',
+  };
+}
+
+export async function startDictationSession(): Promise<DictationSession> {
+  if (isTauriRuntime()) {
+    return invoke<DictationSession>('start_dictation_session');
+  }
+  demoSession = {
+    config: { ...demoConfig.voice },
+    status: 'recording',
+    current_theme: null,
+    current_target_doc: null,
+    requested_new_doc: null,
+    current_section_hint: null,
+    segments: [],
+    directives_log: [],
+  };
+  return structuredClone(demoSession);
+}
+
+export async function feedDictationUtterance(utterance: string): Promise<UtteranceStepResponse> {
+  if (isTauriRuntime()) {
+    return invoke<UtteranceStepResponse>('feed_dictation_utterance', { utterance });
+  }
+  if (!demoSession) {
+    await startDictationSession();
+  }
+  const session = demoSession!;
   const trimmed = utterance.trim();
-  const lower = trimmed.toLowerCase();
-  const wake = wakeWord.trim().toLowerCase();
-  if (wake && lower.startsWith(wake)) {
-    const rest = trimmed.slice(wakeWord.length).replace(/^[,:;\-\s]+/, '');
+  const wake = session.config.wake_word.toLowerCase();
+  if (trimmed.toLowerCase().startsWith(wake)) {
+    const rest = trimmed.slice(wake.length).replace(/^[,:;\-\s]+/, '');
     if (/^(termine|stop|fin)/i.test(rest)) {
-      return { kind: 'command', command: { type: 'stop_and_process' }, raw: trimmed };
+      session.status = 'finished';
+      const cmd = { type: 'stop_and_process' as const };
+      session.directives_log.push(cmd);
+      return {
+        event: { event: 'command_accepted', command: cmd, haptic: 'double_short' },
+        session: structuredClone(session),
+      };
+    }
+    if (/^annule/i.test(rest)) {
+      session.segments.pop();
+      const cmd = { type: 'cancel_last' as const };
+      session.directives_log.push(cmd);
+      return {
+        event: { event: 'command_accepted', command: cmd, haptic: 'double_micro' },
+        session: structuredClone(session),
+      };
     }
     const themeMatch = rest.match(/^(?:organise|classe|range)\s+dans\s+(.+)$/i);
     if (themeMatch) {
+      const theme = themeMatch[1].replace(/[.!?,]+$/, '').trim();
+      session.current_theme = theme;
+      const cmd = { type: 'set_theme' as const, value: theme };
+      session.directives_log.push(cmd);
       return {
-        kind: 'command',
-        command: { type: 'set_theme', value: themeMatch[1].trim() },
-        raw: trimmed,
+        event: { event: 'command_accepted', command: cmd, haptic: 'short_single' },
+        session: structuredClone(session),
+      };
+    }
+    const secMatch = rest.match(/^(?:nouvelle\s+section|section)\s+(.+)$/i);
+    if (secMatch) {
+      const sec = secMatch[1].replace(/[.!?,]+$/, '').trim();
+      session.current_section_hint = sec;
+      const cmd = { type: 'new_section' as const, value: sec };
+      session.directives_log.push(cmd);
+      return {
+        event: { event: 'command_accepted', command: cmd, haptic: 'short_single' },
+        session: structuredClone(session),
       };
     }
   }
-  return { kind: 'dictation_text', text: trimmed };
+  session.segments.push({
+    text: trimmed,
+    theme: session.current_theme,
+    target_doc: session.current_target_doc,
+    section_hint: session.current_section_hint,
+  });
+  return {
+    event: { event: 'dictation_appended', text: trimmed },
+    session: structuredClone(session),
+  };
+}
+
+export async function finishAndOrganizeSession(): Promise<FinishSessionResponse> {
+  if (isTauriRuntime()) {
+    return invoke<FinishSessionResponse>('finish_and_organize_session');
+  }
+  const session = demoSession;
+  demoSession = null;
+  const theme = session?.current_theme ?? 'Theme-A';
+  const markdown = (session?.segments.map((s) => `- ${s.text}`).join('\n') || '- Note vide').trim();
+  const proposal: ClassificationProposal = {
+    proposal_id: crypto.randomUUID(),
+    summary: `Note vocale classée dans ${theme}`,
+    target_theme: theme,
+    cleaned_markdown: markdown,
+    operations: [
+      {
+        op: 'append_to_doc',
+        relative_path: `${theme.replace(/\s+/g, '-')}/notes.md`,
+        markdown_chunk: markdown,
+      },
+    ],
+    source_endpoint: 'primary_local',
+    routed_via: 'demo/gemini-2.5-flash',
+    inbox_source_path: null,
+  };
+  const preview = demoPreviewForProposal(proposal);
+  demoProposals.push({ proposal, preview });
+  return { outcome: { outcome: 'proposal_ready', proposal }, preview };
+}
+
+export async function processInboxDrafts(): Promise<PendingProposalBundle[]> {
+  if (isTauriRuntime()) {
+    return invoke<PendingProposalBundle[]>('process_inbox_drafts');
+  }
+  return structuredClone(demoProposals);
+}
+
+export async function listPendingProposals(): Promise<PendingProposalBundle[]> {
+  if (isTauriRuntime()) {
+    return invoke<PendingProposalBundle[]>('list_pending_proposals');
+  }
+  return structuredClone(demoProposals);
+}
+
+export async function previewEditedProposal(
+  proposal: ClassificationProposal,
+): Promise<ProposalPreview> {
+  if (isTauriRuntime()) {
+    return invoke<ProposalPreview>('preview_edited_proposal', { proposal });
+  }
+  return demoPreviewForProposal(proposal);
+}
+
+export async function approveProposal(
+  proposal: ClassificationProposal,
+): Promise<ApplyProposalReport> {
+  if (isTauriRuntime()) {
+    return invoke<ApplyProposalReport>('approve_proposal', { proposal });
+  }
+  for (const op of proposal.operations) {
+    if (op.op === 'create_dir') {
+      demoDirs.add(op.relative_path);
+    } else if (op.op === 'create_doc') {
+      demoNotes.set(op.relative_path, {
+        relative_path: op.relative_path,
+        frontmatter: {
+          id: crypto.randomUUID(),
+          title: op.title,
+          theme: proposal.target_theme,
+          tags: op.tags,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          source: 'voice',
+        },
+        body: op.content_markdown,
+      });
+    } else if (op.op === 'append_to_doc' || op.op === 'insert_under_heading') {
+      const existing = demoNotes.get(op.relative_path);
+      const prevBody = existing?.body ?? '';
+      demoNotes.set(op.relative_path, {
+        relative_path: op.relative_path,
+        frontmatter: existing?.frontmatter ?? {
+          id: crypto.randomUUID(),
+          title: op.relative_path.split('/').pop()?.replace(/\.md$/, '') ?? 'Note',
+          theme: proposal.target_theme,
+          tags: [],
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          source: 'voice',
+        },
+        body: prevBody ? `${prevBody}\n\n${op.markdown_chunk}` : op.markdown_chunk,
+      });
+      const dir = op.relative_path.split('/').slice(0, -1).join('/');
+      if (dir) demoDirs.add(dir);
+    }
+  }
+  const idx = demoProposals.findIndex((b) => b.proposal.proposal_id === proposal.proposal_id);
+  if (idx >= 0) demoProposals.splice(idx, 1);
+  return {
+    proposal_id: proposal.proposal_id,
+    applied_paths: proposal.operations.map((o) => o.relative_path),
+    commits: [
+      {
+        oid: 'demo0001',
+        short_oid: 'demo000',
+        message: `note: ${proposal.summary}`,
+        author: 'voice2Notes',
+        timestamp: new Date().toISOString(),
+      },
+    ],
+    deleted_inbox_path: proposal.inbox_source_path,
+  };
+}
+
+export async function rejectProposal(
+  proposalId: string,
+  keepInInbox: boolean,
+): Promise<string | null> {
+  if (isTauriRuntime()) {
+    return invoke<string | null>('reject_proposal', { proposalId, keepInInbox });
+  }
+  const idx = demoProposals.findIndex((b) => b.proposal.proposal_id === proposalId);
+  if (idx >= 0) {
+    const [removed] = demoProposals.splice(idx, 1);
+    if (keepInInbox) {
+      const path = `_inbox/demo_${Date.now()}.md`;
+      demoNotes.set(path, {
+        relative_path: path,
+        frontmatter: null,
+        body: removed.proposal.cleaned_markdown,
+      });
+      return path;
+    }
+  }
+  return null;
+}
+
+export async function vaultListDir(relDir: string | null): Promise<VaultEntry[]> {
+  if (isTauriRuntime()) {
+    return invoke<VaultEntry[]>('vault_list_dir', { relDir });
+  }
+  const prefix = relDir ? `${relDir}/` : '';
+  const entries = new Map<string, VaultEntry>();
+  for (const dir of demoDirs) {
+    if (!relDir && !dir.includes('/')) {
+      entries.set(dir, { relative_path: dir, name: dir, kind: 'directory' });
+    } else if (relDir && dir.startsWith(prefix)) {
+      const sub = dir.slice(prefix.length).split('/')[0];
+      const full = `${prefix}${sub}`;
+      entries.set(full, { relative_path: full, name: sub, kind: 'directory' });
+    }
+  }
+  for (const path of demoNotes.keys()) {
+    if (!relDir && !path.includes('/')) {
+      entries.set(path, { relative_path: path, name: path, kind: 'markdown_file' });
+    } else if (relDir && path.startsWith(prefix)) {
+      const rest = path.slice(prefix.length);
+      if (!rest.includes('/')) {
+        entries.set(path, { relative_path: path, name: rest, kind: 'markdown_file' });
+      }
+    }
+  }
+  return [...entries.values()].sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
+}
+
+export async function vaultCreateDir(relDir: string): Promise<GitCommitSummary | null> {
+  if (isTauriRuntime()) {
+    return invoke<GitCommitSummary | null>('vault_create_dir', { relDir });
+  }
+  demoDirs.add(relDir);
+  return null;
+}
+
+export async function vaultReadNote(relPath: string): Promise<NoteDocument> {
+  if (isTauriRuntime()) {
+    return invoke<NoteDocument>('vault_read_note', { relPath });
+  }
+  const doc = demoNotes.get(relPath);
+  if (!doc) throw new Error(`Note introuvable : ${relPath}`);
+  return structuredClone(doc);
+}
+
+export async function vaultCreateNote(
+  relPath: string,
+  title: string,
+  theme: string | null,
+  tags: string[],
+  body: string,
+): Promise<GitCommitSummary | null> {
+  if (isTauriRuntime()) {
+    return invoke<GitCommitSummary | null>('vault_create_note', {
+      relPath,
+      title,
+      theme,
+      tags,
+      body,
+    });
+  }
+  demoNotes.set(relPath, {
+    relative_path: relPath,
+    frontmatter: {
+      id: crypto.randomUUID(),
+      title,
+      theme,
+      tags,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      source: 'manual',
+    },
+    body,
+  });
+  return null;
+}
+
+export async function vaultUpdateNote(
+  relPath: string,
+  frontmatter: NoteFrontmatter | null,
+  body: string,
+): Promise<GitCommitSummary | null> {
+  if (isTauriRuntime()) {
+    return invoke<GitCommitSummary | null>('vault_update_note', {
+      relPath,
+      frontmatter,
+      body,
+    });
+  }
+  demoNotes.set(relPath, { relative_path: relPath, frontmatter, body });
+  return null;
+}
+
+export async function vaultRenameOrMove(
+  fromRel: string,
+  toRel: string,
+): Promise<GitCommitSummary | null> {
+  if (isTauriRuntime()) {
+    return invoke<GitCommitSummary | null>('vault_rename_or_move', { fromRel, toRel });
+  }
+  const doc = demoNotes.get(fromRel);
+  if (doc) {
+    demoNotes.delete(fromRel);
+    demoNotes.set(toRel, { ...doc, relative_path: toRel });
+  }
+  return null;
+}
+
+export async function vaultDeleteEntry(relPath: string): Promise<GitCommitSummary | null> {
+  if (isTauriRuntime()) {
+    return invoke<GitCommitSummary | null>('vault_delete_entry', { relPath });
+  }
+  demoNotes.delete(relPath);
+  demoDirs.delete(relPath);
+  return null;
+}
+
+export async function vaultSearch(query: SearchQuery): Promise<SearchHit[]> {
+  if (isTauriRuntime()) {
+    return invoke<SearchHit[]>('vault_search', { query });
+  }
+  const needle = (query.text ?? '').toLowerCase();
+  return [...demoNotes.values()]
+    .filter(
+      (d) =>
+        !needle ||
+        d.body.toLowerCase().includes(needle) ||
+        d.relative_path.toLowerCase().includes(needle) ||
+        (d.frontmatter?.title.toLowerCase().includes(needle) ?? false),
+    )
+    .map((d) => ({
+      relative_path: d.relative_path,
+      title: d.frontmatter?.title ?? d.relative_path,
+      theme: d.frontmatter?.theme ?? null,
+      tags: d.frontmatter?.tags ?? [],
+      snippet: d.body.split('\n').find((l) => l.trim().length > 0) ?? '',
+      score: 10,
+    }));
+}
+
+export async function vaultFileHistory(
+  relPath: string,
+  limit = 20,
+): Promise<GitCommitSummary[]> {
+  if (isTauriRuntime()) {
+    return invoke<GitCommitSummary[]>('vault_file_history', { relPath, limit });
+  }
+  return [
+    {
+      oid: 'demo12345678',
+      short_oid: 'demo123',
+      message: `note: version initiale ${relPath}`,
+      author: 'voice2Notes',
+      timestamp: new Date().toISOString(),
+    },
+  ];
+}
+
+export async function vaultCommitDiff(commitOid: string): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>('vault_commit_diff', { commitOid });
+  }
+  return `+ # Aperçu diff du commit ${commitOid}`;
+}
+
+export async function vaultRestoreNote(
+  relPath: string,
+  commitOid: string,
+): Promise<GitCommitSummary | null> {
+  if (isTauriRuntime()) {
+    return invoke<GitCommitSummary | null>('vault_restore_note', { relPath, commitOid });
+  }
+  return null;
 }
