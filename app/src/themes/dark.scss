@@ -1,0 +1,88 @@
+// Thème Sombre voice2Notes compilé directement depuis le moteur SCSS de dot-stash.
+@use 'dot-stash/scss/engine' with (
+  $colors: (
+    primary: (
+      darker: #1d4ed8,
+      dark: #2563eb,
+      base: #3b82f6,
+      light: rgb(59 130 246 / 18%),
+    ),
+    secondary: (
+      darker: #0f172a,
+      dark: #1e293b,
+      base: #334155,
+      light: #94a3b8,
+    ),
+    gray: (
+      white: #0b1120,
+      lightest: #111827,
+      lighter: #182234,
+      light: #273549,
+      base: #3b4c66,
+      dark: #94a3b8,
+      darker: #cbd5e1,
+      darkest: #f1f5f9,
+      black: #ffffff,
+    ),
+    status: (
+      success: #16a34a,
+      warning: #d97706,
+      error: #ef4444,
+      info: #3b82f6,
+      busy: #64748b,
+      disabled: #475569,
+      discount: #ef4444,
+      new: #06b6d4,
+    ),
+    input: (
+      caret: #60a5fa,
+      unchecked: #64748b,
+      checked: #3b82f6,
+      disabled: #475569,
+      track: #334155,
+      track-disabled: #1e293b,
+      knob: #cbd5e1,
+      knob-checked: #ffffff,
+      knob-disabled: #64748b,
+    ),
+    shadow: (
+      base: rgb(0 0 0 / 35%),
+      strong: rgb(0 0 0 / 70%),
+    ),
+    indicator: (
+      base: #3b82f6,
+      active: #60a5fa,
+    ),
+  )
+);
+
+@use 'dot-stash/scss/themes/default';
+@use './app';
+
+:root {
+  color-scheme: dark;
+}
+
+// Contraste élevé (texte blanc pur) sur boutons pleins, badges et toasts en thème sombre
+ds-trigger.ds-button.--stl-1 {
+  --ds-trigger-color: #ffffff;
+  --ds-trigger-hover-color: #ffffff;
+}
+
+ds-trigger.ds-button.--stl-2 {
+  --ds-trigger-color: #e2e8f0;
+  --ds-trigger-border-color: #3b4c66;
+  --ds-trigger-hover-background: #273549;
+  --ds-trigger-hover-color: #ffffff;
+}
+
+ds-badge {
+  color: #ffffff;
+}
+
+ds-toaster {
+  --ds-toaster-background: #1e293b;
+  --ds-toaster-color: #f8fafc;
+}
+
+@include engine.ds-icon-tokens();

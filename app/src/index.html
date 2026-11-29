@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="fr" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>voice2Notes</title>
+    <link id="v2n-theme-css" rel="stylesheet" href="/css/dark.css" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('v2n-theme');
+          if (saved === 'light' || saved === 'dark') {
+            document.documentElement.setAttribute('data-theme', saved);
+            var link = document.getElementById('v2n-theme-css');
+            if (link) link.setAttribute('href', '/css/' + saved + '.css');
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <script type="module" src="/dot-stash/dot-stash.esm.js"></script>
+    <script type="module" src="/build/voice2notes.esm.js"></script>
+  </head>
+  <body>
+    <v2n-app>
+      <!-- Barre supérieure dot-stash déclarée en HTML -->
+      <header class="v2n-topbar">
+        <ds-title-bar>
+          <div slot="before" class="v2n-topbar__left">
+            <ds-trigger
+              id="v2n-menu-btn"
+              type="button"
+              mods="sm,stl-3"
+              class="v2n-mobile-only"
+              label="Ouvrir le menu"
+            >
+              <ds-icon type="menu"></ds-icon>
+            </ds-trigger>
+            <ds-trigger
+              id="v2n-rail-toggle"
+              type="button"
+              mods="sm,stl-3"
+              class="v2n-desktop-only"
+              label="Afficher ou masquer le menu latéral"
+            >
+              <ds-icon type="menu"></ds-icon>
+            </ds-trigger>
+          </div>
+
+          <ds-title block><strong class="v2n-brand">voice2Notes</strong></ds-title>
+
+          <div slot="after" class="v2n-topbar__actions">
+            <ds-trigger id="v2n-theme-toggle" type="button" mods="sm,stl-3">
+              <ds-icon type="star"></ds-icon>
+              <span id="v2n-theme-label" class="v2n-desktop-only">Clair</span>
+            </ds-trigger>
+
+            <ds-trigger id="v2n-quick-sync" type="button" mods="sm,stl-3">
+              <ds-icon type="arrows-cw"></ds-icon>
+              <span id="v2n-quick-sync-label" class="v2n-desktop-only">Sync</span>
+            </ds-trigger>
+
+            <ds-badge id="v2n-conflicts-badge" type="warning" hidden></ds-badge>
+            <ds-badge id="v2n-proposals-badge" type="info" hidden></ds-badge>
+
+            <ds-trigger id="v2n-llm-status-btn" type="control" label="Voir la configuration IA">
+              <ds-badge id="v2n-llm-badge" type="neutral">IA : Vérification…</ds-badge>
+            </ds-trigger>
+          </div>
+        </ds-title-bar>
+      </header>
+
+      <!-- Menu latéral mobile dot-stash déclaré en HTML -->
+      <ds-sidebar id="v2n-sidebar" h-pos="left" label="Navigation voice2Notes">
+        <v2n-nav></v2n-nav>
+      </ds-sidebar>
+
+      <!-- Espace de travail principal -->
+      <div class="v2n-workspace">
+        <aside class="v2n-desktop-rail" aria-label="Navigation Desktop">
+          <v2n-nav></v2n-nav>
+        </aside>
+
+        <main class="v2n-main">
+          <v2n-dictaphone data-view-panel="dictaphone"></v2n-dictaphone>
+          <v2n-proposals data-view-panel="proposals" hidden></v2n-proposals>
+          <v2n-explorer data-view-panel="explorer" hidden></v2n-explorer>
+          <v2n-assistant data-view-panel="assistant" hidden></v2n-assistant>
+          <v2n-settings data-view-panel="settings" hidden></v2n-settings>
+        </main>
+      </div>
+
+      <!-- Barre d'onglets basse (petits écrans) -->
+      <v2n-nav compact></v2n-nav>
+
+      <!-- Notifications et modale de confirmation dot-stash déclarées en HTML -->
+      <ds-toaster id="v2n-toaster" position="bottom,right" closing-delay="4200"></ds-toaster>
+
+      <ds-modal id="v2n-confirm-modal" overlay label="Confirmation">
+        <ds-title slot="title" block id="v2n-confirm-title">Confirmation</ds-title>
+        <p id="v2n-confirm-message" class="v2n-muted"></p>
+        <div class="v2n-actions-row v2n-confirm-actions">
+          <ds-trigger id="v2n-confirm-cancel" type="button" mods="sm,stl-2">Annuler</ds-trigger>
+          <ds-trigger id="v2n-confirm-ok" type="button" mods="sm,stl-1">Confirmer</ds-trigger>
+        </div>
+      </ds-modal>
+    </v2n-app>
+  </body>
+</html>

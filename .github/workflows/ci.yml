@@ -30,7 +30,7 @@ jobs:
         run: cargo test --workspace
 
   frontend:
-    name: Frontend (dot-stash + Vite + TypeScript)
+    name: Frontend (dot-stash + StencilJS + TypeScript)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,11 +55,15 @@ jobs:
         working-directory: app
         run: npm run typecheck
 
-      - name: Build production bundle
+      - name: Build production bundle (themes + StencilJS)
         working-directory: app
         run: |
           npm run build
+          test -f dist/index.html
+          test -f dist/css/dark.css
+          test -f dist/css/light.css
           test -f dist/dot-stash/dot-stash.esm.js
+          test -f dist/build/voice2notes.esm.js
           ls dist/dot-stash/p-*.entry.js | head -n 5
 
   tauri-backend:

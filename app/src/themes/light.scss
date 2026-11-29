@@ -1,0 +1,76 @@
+// Thème Clair voice2Notes compilé directement depuis le moteur SCSS de dot-stash.
+@use 'dot-stash/scss/engine' with (
+  $colors: (
+    primary: (
+      darker: #1e3a8a,
+      dark: #1d4ed8,
+      base: #2563eb,
+      light: #eff6ff,
+    ),
+    secondary: (
+      darker: #0f172a,
+      dark: #1e293b,
+      base: #334155,
+      light: #94a3b8,
+    ),
+    gray: (
+      white: #f8fafc,
+      lightest: #ffffff,
+      lighter: #f1f5f9,
+      light: #e2e8f0,
+      base: #cbd5e1,
+      dark: #64748b,
+      darker: #334155,
+      darkest: #0f172a,
+      black: #000000,
+    ),
+    status: (
+      success: #15803d,
+      warning: #b45309,
+      error: #dc2626,
+      info: #2563eb,
+      busy: #94a3b8,
+      disabled: #64748b,
+      discount: #dc2626,
+      new: #0e7490,
+    ),
+    input: (
+      caret: #2563eb,
+      unchecked: #64748b,
+      checked: #2563eb,
+      disabled: #94a3b8,
+      track: #cbd5e1,
+      track-disabled: #e2e8f0,
+      knob: #ffffff,
+      knob-checked: #ffffff,
+      knob-disabled: #f1f5f9,
+    ),
+    shadow: (
+      base: rgb(15 23 42 / 8%),
+      strong: rgb(15 23 42 / 55%),
+    ),
+    indicator: (
+      base: #2563eb,
+      active: #1d4ed8,
+    ),
+  )
+);
+
+@use 'dot-stash/scss/themes/default';
+@use './app';
+
+:root {
+  color-scheme: light;
+}
+
+.v2n-diff-line--added {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.v2n-diff-line--removed {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+@include engine.ds-icon-tokens();
