@@ -4,6 +4,4 @@
     <string name="v2n_shortcut_short">Dicter</string>
     <string name="v2n_tile_label">Dictaphone</string>
     <string name="v2n_widget_label">voice2Notes Dictaphone</string>
-    <string name="v2n_accessibility_label">voice2Notes — Raccourci boutons Volume</string>
-    <string name="v2n_accessibility_desc">Permet de démarrer ou arrêter le mode dictaphone voice2Notes en appuyant simultanément sur Volume + et Volume - même écran éteint. Aucune donnée écran n\'est lue.</string>
 </resources>

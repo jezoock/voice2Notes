@@ -113,7 +113,6 @@ class VoiceRecorderPlugin(private val activity: Activity) : Plugin(activity), Vo
     fun openShortcutSettings(invoke: Invoke) {
         val args = invoke.parseArgs(OpenShortcutSettingsArgs::class.java)
         val intent = when (args.target) {
-            "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
             "app_details" -> Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.fromParts("package", activity.packageName, null)

@@ -20,7 +20,7 @@ export interface SettingsHandlers {
   onSave: (config: AppConfig) => void;
   onProbe: () => void;
   onSyncNow: () => void;
-  onOpenShortcutSettings: (target: 'assistant' | 'accessibility' | 'app_details') => void;
+  onOpenShortcutSettings: (target: 'assistant' | 'app_details') => void;
 }
 
 function renderDiagnostic(label: string, diag: InstanceDiagnostic): string {
@@ -252,16 +252,13 @@ export function renderSettingsView(state: SettingsViewState): string {
             <p class="v2n-muted">
               <strong>Android :</strong> Assistant par défaut (appui long Power), double appui Power
               (Samsung Touche latérale / Pixel Quick Tap via <code>com.jezoock.voice2notes.ACTION_TOGGLE_RECORDING</code>),
-              tuile rapide, widget 1×1, ou appui simultané Volume + / Volume −.
+              tuile Paramètres rapides et widget 1×1 écran d'accueil.
               <br />
               <strong>Desktop (Phase 3) :</strong> raccourci clavier global <code>Ctrl + Shift + Espace</code> pour lancer la dictée depuis n'importe quelle fenêtre.
             </p>
             <div class="v2n-actions-row">
               <button type="button" class="v2n-icon-btn" data-shortcut-target="assistant">
                 <span>Assistant par défaut (Power)</span>
-              </button>
-              <button type="button" class="v2n-icon-btn" data-shortcut-target="accessibility">
-                <span>Accessibilité (Volume +/−)</span>
               </button>
               <button type="button" class="v2n-icon-btn" data-shortcut-target="app_details">
                 <span>Permissions app</span>
@@ -296,7 +293,7 @@ export function bindSettingsEvents(
 
   container.querySelectorAll<HTMLButtonElement>('[data-shortcut-target]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const target = btn.dataset.shortcutTarget as 'assistant' | 'accessibility' | 'app_details' | undefined;
+      const target = btn.dataset.shortcutTarget as 'assistant' | 'app_details' | undefined;
       if (target) handlers.onOpenShortcutSettings(target);
     });
   });

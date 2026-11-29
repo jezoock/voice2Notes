@@ -75,7 +75,36 @@ import { bindExplorerEvents, renderExplorerView, type EditorTab } from './views/
 import { bindProposalsEvents, renderProposalsView } from './views/proposals';
 import { bindSettingsEvents, renderSettingsView } from './views/settings';
 
-defineCustomElements();
+try {
+  defineCustomElements();
+} catch (err) {
+  console.error('Erreur chargement composants dot-stash :', err);
+}
+
+function showFatalError(title: string, detail: unknown): void {
+  const root = document.querySelector<HTMLDivElement>('#app');
+  if (!root) return;
+  const msg = detail instanceof Error ? `${detail.message}\n${detail.stack ?? ''}` : String(detail);
+  const existing = root.querySelector('#v2n-fatal-banner');
+  if (existing) {
+    existing.textContent = `${title}: ${msg}`;
+    return;
+  }
+  const banner = document.createElement('pre');
+  banner.id = 'v2n-fatal-banner';
+  banner.style.cssText =
+    'margin:1rem;padding:0.85rem;border:1px solid #dc2626;border-radius:0.5rem;background:#fee2e2;color:#991b1b;white-space:pre-wrap;font-size:0.85rem;';
+  banner.textContent = `${title}\n${msg}`;
+  root.prepend(banner);
+}
+
+window.addEventListener('error', (ev) => {
+  showFatalError('Erreur interface voice2Notes', ev.error ?? ev.message);
+});
+
+window.addEventListener('unhandledrejection', (ev) => {
+  console.error('Promesse rejetée non gérée :', ev.reason);
+});
 
 type ViewId = 'dictaphone' | 'proposals' | 'explorer' | 'assistant' | 'settings';
 
@@ -1142,53 +1171,70 @@ window.addEventListener('keydown', (ev) => {
 });
 
 async function bootstrap(): Promise<void> {
-  const [status, config, proposals, entries, conflicts, wfCatalog, nativeStatus] =
-    await Promise.all([
-      getAppStatus(),
-      getConfig(),
-      listPendingProposals(),
-      vaultListDir(null),
-      syncListConflicts(),
-      workflowList(),
-      getNativeRecorderStatus(),
-    ]);
-  state.status = status;
-  state.config = config;
-  state.proposals = proposals;
-  state.entries = entries;
-  state.conflicts = conflicts;
-  state.savedWorkflows = wfCatalog.saved;
-  state.workflowTemplates = wfCatalog.templates;
-  nativeVoiceSupported = nativeStatus.platformSupported;
+  // Premier rendu synchrone immédiat pour éviter tout écran blanc au démarrage.
+  render();
 
-  if (isTauriRuntime()) {
-    await listen<string>('voice2notes://utterance', (event) => {
-      if (event.payload) void handleFeedUtterance(event.payload);
-    });
-    await listen('voice2notes://toggle-dictation', () => {
-      state.activeView = 'dictaphone';
-      void handleToggleRecord();
-    });
-    await subscribeNativeVoiceEvents({
-      onUtterance: (ev) => {
-        if (ev.isFinal && ev.text) {
-          void handleFeedUtterance(ev.text);
-        }
-      },
-      onStateChanged: (ev) => {
-        if (ev.listening && !state.session) {
-          void startDictationSession().then((s) => {
-            state.session = s;
-            render();
-          });
-        } else if (!ev.listening && state.session?.status === 'recording') {
-          void handleFinishAndOrganize(ev.audioFilePath);
-        }
-      },
-    });
+  const results = await Promise.allSettled([
+    getConfig(),
+    listPendingProposals(),
+    vaultListDir(null),
+    syncListConflicts(),
+    workflowList(),
+    getNativeRecorderStatus(),
+  ]);
+
+  if (results[0].status === 'fulfilled') state.config = results[0].value;
+  if (results[1].status === 'fulfilled') state.proposals = results[1].value;
+  if (results[2].status === 'fulfilled') state.entries = results[2].value;
+  if (results[3].status === 'fulfilled') state.conflicts = results[3].value;
+  if (results[4].status === 'fulfilled') {
+    state.savedWorkflows = results[4].value.saved;
+    state.workflowTemplates = results[4].value.templates;
+  }
+  if (results[5].status === 'fulfilled') {
+    nativeVoiceSupported = results[5].value.platformSupported;
   }
 
   render();
+
+  // Sonde FreeLLMAPI asynchrone non bloquante (ne bloque jamais l'ouverture de la fenêtre).
+  void refreshStatus().then(() => render());
+
+  if (isTauriRuntime()) {
+    try {
+      await listen<string>('voice2notes://utterance', (event) => {
+        if (event.payload) void handleFeedUtterance(event.payload);
+      });
+      await listen('voice2notes://toggle-dictation', () => {
+        state.activeView = 'dictaphone';
+        void handleToggleRecord();
+      });
+    } catch (err) {
+      console.warn('Impossible d’enregistrer les écouteurs Tauri globaux :', err);
+    }
+
+    if (nativeVoiceSupported) {
+      await subscribeNativeVoiceEvents({
+        onUtterance: (ev) => {
+          if (ev.isFinal && ev.text) {
+            void handleFeedUtterance(ev.text);
+          }
+        },
+        onStateChanged: (ev) => {
+          if (ev.listening && !state.session) {
+            void startDictationSession().then((s) => {
+              state.session = s;
+              render();
+            });
+          } else if (!ev.listening && state.session?.status === 'recording') {
+            void handleFinishAndOrganize(ev.audioFilePath);
+          }
+        },
+      });
+    }
+  }
 }
 
-void bootstrap();
+void bootstrap().catch((err) => {
+  showFatalError('Erreur d’initialisation voice2Notes', err);
+});

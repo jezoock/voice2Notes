@@ -7,4 +7,6 @@ permissions = [
   "allow-get-recorder-status",
   "allow-open-shortcut-settings",
   "allow-speak-text",
+  "allow-register-listener",
+  "allow-remove-listener",
 ]
