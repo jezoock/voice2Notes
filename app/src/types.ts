@@ -377,3 +377,59 @@ export interface SemanticSearchHit {
   snippet: string;
   similarity: number;
 }
+
+export interface ModelUsageStats {
+  model: string;
+  endpoint: EndpointSource;
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  audio_bytes: number;
+  rate_limit_errors: number;
+  other_errors: number;
+  last_used_at: string | null;
+}
+
+export interface LlmUsageSummary {
+  total_requests: number;
+  total_prompt_tokens: number;
+  total_completion_tokens: number;
+  total_tokens: number;
+  total_failovers: number;
+  total_rate_limits: number;
+  by_model: ModelUsageStats[];
+  updated_at: string | null;
+}
+
+export interface SavedAudioCapture {
+  audio_file_path: string;
+  mime_type: string;
+  size_bytes: number;
+}
+
+export interface AiCleanedCapture {
+  raw_transcript: string;
+  cleaned_markdown: string;
+  suggested_title: string;
+  suggested_theme: string | null;
+  suggested_tags: string[];
+  endpoint_used: EndpointSource;
+  model_used: string;
+}
+
+export interface StoreCaptureRequest {
+  theme: string;
+  title: string;
+  markdown_body: string;
+  tags: string[];
+  audio_file_path: string | null;
+  keep_audio_file: boolean;
+}
+
+export interface StoredCaptureReport {
+  note_path: string;
+  theme: string;
+  created_theme: boolean;
+  saved_audio_path: string | null;
+}

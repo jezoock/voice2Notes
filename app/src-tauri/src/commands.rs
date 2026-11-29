@@ -183,10 +183,9 @@ pub async fn finish_and_organize_with_audio(
         if use_high_accuracy_stt {
             if let Ok(bytes) = std::fs::read(audio_path) {
                 if !bytes.is_empty() {
+                    let (filename, mime) = infer_audio_meta(audio_path, None);
                     let mut stt_req = voice2notes_llm_client::AudioTranscriptionRequest::new(
-                        bytes,
-                        "voice2notes_capture.m4a",
-                        "audio/mp4",
+                        bytes, filename, mime,
                     );
                     stt_req.language = Some(cfg.voice.language.clone());
                     if let Ok(stt_resp) = router.transcribe_audio(&stt_req).await {
@@ -611,4 +610,480 @@ pub async fn semantic_search(
         .search(&router, &query, limit.unwrap_or(8))
         .await
         .map_err(|e| e.to_string())
+}
+
+// ============================================================================
+// Consommation LLM & Traitement intelligent des captures audio (Desktop/Android)
+// ============================================================================
+
+#[tauri::command]
+pub fn get_llm_usage(state: State<'_, AppState>) -> voice2notes_llm_client::LlmUsageSummary {
+    state.usage_store.snapshot()
+}
+
+#[tauri::command]
+pub fn reset_llm_usage(state: State<'_, AppState>) -> voice2notes_llm_client::LlmUsageSummary {
+    state.usage_store.reset()
+}
+
+#[derive(Debug, Serialize)]
+pub struct SavedAudioCapture {
+    pub audio_file_path: String,
+    pub mime_type: String,
+    pub size_bytes: usize,
+}
+
+#[tauri::command]
+pub fn save_temp_audio_capture(
+    state: State<'_, AppState>,
+    audio_base64: String,
+    mime_type: String,
+) -> Result<SavedAudioCapture, String> {
+    let bytes = decode_base64(&audio_base64)?;
+    if bytes.is_empty() {
+        return Err("enregistrement audio vide".to_string());
+    }
+    let captures_dir = state.captures_dir();
+    std::fs::create_dir_all(&captures_dir)
+        .map_err(|e| format!("impossible de créer le dossier captures : {e}"))?;
+    let ext = extension_for_mime(&mime_type);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let target = captures_dir.join(format!("capture-{ts}.{ext}"));
+    std::fs::write(&target, &bytes)
+        .map_err(|e| format!("écriture capture audio impossible : {e}"))?;
+
+    Ok(SavedAudioCapture {
+        audio_file_path: target.to_string_lossy().to_string(),
+        mime_type,
+        size_bytes: bytes.len(),
+    })
+}
+
+#[tauri::command]
+pub fn discard_temp_audio_capture(
+    state: State<'_, AppState>,
+    audio_file_path: Option<String>,
+) -> Result<(), String> {
+    if let Some(path) = audio_file_path {
+        let _ = std::fs::remove_file(path);
+    }
+    let mut guard = state.active_session.lock().expect("session mutex");
+    *guard = None;
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct AiCleanedCapture {
+    pub raw_transcript: String,
+    pub cleaned_markdown: String,
+    pub suggested_title: String,
+    pub suggested_theme: Option<String>,
+    pub suggested_tags: Vec<String>,
+    pub endpoint_used: voice2notes_llm_client::EndpointSource,
+    pub model_used: String,
+}
+
+#[tauri::command]
+pub async fn process_captured_recording_with_ai(
+    state: State<'_, AppState>,
+    audio_file_path: Option<String>,
+    mime_type: Option<String>,
+    raw_transcript: Option<String>,
+) -> Result<AiCleanedCapture, String> {
+    let cfg = state.current_config();
+    let vault = state.open_vault()?;
+    let router = state.build_router()?;
+
+    let mut transcript = raw_transcript.unwrap_or_default().trim().to_string();
+
+    if let Some(audio_path) = audio_file_path.as_deref().filter(|p| !p.trim().is_empty()) {
+        let bytes = std::fs::read(audio_path)
+            .map_err(|e| format!("lecture du fichier audio impossible : {e}"))?;
+        if !bytes.is_empty() {
+            let (filename, resolved_mime) = infer_audio_meta(audio_path, mime_type.as_deref());
+            let mut stt_req = voice2notes_llm_client::AudioTranscriptionRequest::new(
+                bytes,
+                filename,
+                resolved_mime,
+            );
+            stt_req.language = Some(cfg.voice.language.clone());
+            match router.transcribe_audio(&stt_req).await {
+                Ok(stt_resp) if !stt_resp.text.trim().is_empty() => {
+                    transcript = stt_resp.text.trim().to_string();
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    if transcript.is_empty() {
+                        return Err(format!(
+                            "Transcription audio impossible ({err}). Vérifie FreeLLMAPI dans Paramètres ou choisis « Juste stocker »."
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    if transcript.is_empty() {
+        return Err(
+            "Aucun texte ni parole détectée dans l'enregistrement. Tu peux le stocker brut dans un thème."
+                .to_string(),
+        );
+    }
+
+    let existing_themes: Vec<String> = vault
+        .list_dir(None)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| {
+            e.kind == VaultEntryKind::Directory
+                && !e.name.starts_with('.')
+                && e.name != "_inbox"
+                && e.name != "_recordings"
+        })
+        .map(|e| e.name)
+        .collect();
+
+    let themes_str = if existing_themes.is_empty() {
+        "Aucun thème existant encore.".to_string()
+    } else {
+        existing_themes.join(", ")
+    };
+
+    let system_prompt = format!(
+        "Tu es un assistant de prise de notes en français pour voice2Notes.\n\
+         Nettoie la transcription vocale brute suivante : supprime les hésitations, répétitions et tics de langage, \
+         corrige la ponctuation, structure la note clairement en Markdown (titre, paragraphes, puces et cases `- [ ]` pour les actions).\n\
+         Thèmes existants dans le vault : {themes_str}\n\
+         Choisis le thème existant le plus pertinent, ou propose un nouveau nom de thème court et propre (sans slash).\n\
+         Réponds UNIQUEMENT par un objet JSON valide avec ces champs exacts :\n\
+         {{\"title\":\"...\",\"theme\":\"...\",\"tags\":[\"tag1\",\"tag2\"],\"cleaned_markdown\":\"...\"}}"
+    );
+
+    let req = voice2notes_llm_client::ChatCompletionRequest::new(
+        cfg.agent.model.clone(),
+        vec![
+            voice2notes_llm_client::ChatMessage::system(system_prompt),
+            voice2notes_llm_client::ChatMessage::user(format!(
+                "Transcription brute :\n{transcript}"
+            )),
+        ],
+    )
+    .with_temperature(0.2);
+
+    let routed = router.chat_completions(&req).await.map_err(|e| {
+        format!("Nettoyage IA indisponible ({e}). Vérifie FreeLLMAPI ou stocke la note brute.")
+    })?;
+
+    let raw_content = routed
+        .response
+        .choices
+        .first()
+        .and_then(|c| c.message.content.clone())
+        .unwrap_or_default();
+
+    let parsed = parse_cleaned_json(&raw_content, &transcript);
+    let model_used = routed
+        .response
+        .model
+        .clone()
+        .or(routed.routed_via.clone())
+        .unwrap_or(cfg.agent.model);
+
+    Ok(AiCleanedCapture {
+        raw_transcript: transcript,
+        cleaned_markdown: parsed.cleaned_markdown,
+        suggested_title: parsed.title,
+        suggested_theme: parsed.theme,
+        suggested_tags: parsed.tags,
+        endpoint_used: routed.source,
+        model_used,
+    })
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct StoreCaptureRequest {
+    pub theme: String,
+    pub title: String,
+    pub markdown_body: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub audio_file_path: Option<String>,
+    #[serde(default = "default_true")]
+    pub keep_audio_file: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Serialize)]
+pub struct StoredCaptureReport {
+    pub note_path: String,
+    pub theme: String,
+    pub created_theme: bool,
+    pub saved_audio_path: Option<String>,
+}
+
+#[tauri::command]
+pub fn store_captured_recording(
+    state: State<'_, AppState>,
+    request: StoreCaptureRequest,
+) -> Result<StoredCaptureReport, String> {
+    let vault = state.open_vault()?;
+    let clean_theme = sanitize_theme_name(&request.theme)?;
+    let theme_dir_abs = vault.root().join(&clean_theme);
+    let mut created_theme = false;
+    if !theme_dir_abs.exists() {
+        vault.create_dir(&clean_theme).map_err(|e| e.to_string())?;
+        created_theme = true;
+    }
+
+    let clean_title = if request.title.trim().is_empty() {
+        "Note vocale".to_string()
+    } else {
+        request.title.trim().to_string()
+    };
+    let slug = slugify(&clean_title);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let mut saved_audio_path: Option<String> = None;
+    if let Some(src_audio) = request
+        .audio_file_path
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+    {
+        if request.keep_audio_file && std::path::Path::new(src_audio).is_file() {
+            let ext = std::path::Path::new(src_audio)
+                .extension()
+                .and_then(|e| e.to_str())
+                .filter(|e| !e.is_empty())
+                .unwrap_or("m4a");
+            let rec_dir = vault.root().join("_recordings");
+            std::fs::create_dir_all(&rec_dir)
+                .map_err(|e| format!("création _recordings impossible : {e}"))?;
+            let rel_audio = format!("_recordings/{slug}-{ts}.{ext}");
+            let dst_audio = vault.root().join(&rel_audio);
+            std::fs::copy(src_audio, &dst_audio)
+                .map_err(|e| format!("copie fichier audio impossible : {e}"))?;
+            saved_audio_path = Some(rel_audio);
+        }
+        let _ = std::fs::remove_file(src_audio);
+    }
+
+    let candidate_rel = format!("{clean_theme}/{slug}.md");
+    let note_rel = if vault.root().join(&candidate_rel).exists() {
+        format!("{clean_theme}/{slug}-{ts}.md")
+    } else {
+        candidate_rel
+    };
+
+    let mut body = request.markdown_body.trim().to_string();
+    if body.is_empty() {
+        body = format!("# {clean_title}\n\n_(Enregistrement audio capturé sans transcription)_");
+    }
+    if let Some(audio_rel) = &saved_audio_path {
+        body = format!("{body}\n\n---\n\n> Enregistrement audio : `{audio_rel}`");
+    }
+
+    let mut fm = NoteFrontmatter::new(
+        clean_title.clone(),
+        Some(clean_theme.clone()),
+        NoteSource::Voice,
+    );
+    fm.tags = request.tags;
+
+    vault
+        .create_note(
+            &note_rel,
+            Some(&fm),
+            &body,
+            Some(&format!(
+                "voice: stocke « {clean_title} » dans {clean_theme}"
+            )),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let mut guard = state.active_session.lock().expect("session mutex");
+    *guard = None;
+
+    Ok(StoredCaptureReport {
+        note_path: note_rel,
+        theme: clean_theme,
+        created_theme,
+        saved_audio_path,
+    })
+}
+
+struct ParsedAiClean {
+    title: String,
+    theme: Option<String>,
+    tags: Vec<String>,
+    cleaned_markdown: String,
+}
+
+fn parse_cleaned_json(raw: &str, fallback_transcript: &str) -> ParsedAiClean {
+    #[derive(serde::Deserialize)]
+    struct RawClean {
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        theme: Option<String>,
+        #[serde(default)]
+        tags: Vec<String>,
+        #[serde(default)]
+        cleaned_markdown: String,
+    }
+
+    let trimmed = raw.trim();
+    let candidate = if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}')) {
+        &trimmed[start..=end]
+    } else {
+        trimmed
+    };
+
+    if let Ok(parsed) = serde_json::from_str::<RawClean>(candidate) {
+        let title = if parsed.title.trim().is_empty() {
+            "Note vocale".to_string()
+        } else {
+            parsed.title.trim().to_string()
+        };
+        let body = if parsed.cleaned_markdown.trim().is_empty() {
+            fallback_transcript.to_string()
+        } else {
+            parsed.cleaned_markdown.trim().to_string()
+        };
+        let theme = parsed
+            .theme
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+        return ParsedAiClean {
+            title,
+            theme,
+            tags: parsed.tags,
+            cleaned_markdown: body,
+        };
+    }
+
+    ParsedAiClean {
+        title: "Note vocale".to_string(),
+        theme: None,
+        tags: Vec::new(),
+        cleaned_markdown: if trimmed.is_empty() {
+            fallback_transcript.to_string()
+        } else {
+            trimmed.to_string()
+        },
+    }
+}
+
+fn sanitize_theme_name(raw: &str) -> Result<String, String> {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    let trimmed = clean.trim().trim_matches('.');
+    if trimmed.is_empty() || trimmed == ".git" {
+        return Err("Nom de thème invalide ou vide".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn slugify(input: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in input.to_lowercase().chars() {
+        let mapped = match ch {
+            'à' | 'â' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' => 'i',
+            'ô' | 'ö' => 'o',
+            'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            c if c.is_ascii_alphanumeric() => c,
+            _ => '-',
+        };
+        if mapped == '-' {
+            if !last_dash && !out.is_empty() {
+                out.push('-');
+                last_dash = true;
+            }
+        } else {
+            out.push(mapped);
+            last_dash = false;
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "note-vocale".to_string()
+    } else {
+        trimmed.chars().take(60).collect()
+    }
+}
+
+fn extension_for_mime(mime: &str) -> &'static str {
+    let lower = mime.to_lowercase();
+    if lower.contains("webm") {
+        "webm"
+    } else if lower.contains("ogg") {
+        "ogg"
+    } else if lower.contains("wav") {
+        "wav"
+    } else if lower.contains("mpeg") || lower.contains("mp3") {
+        "mp3"
+    } else {
+        "m4a"
+    }
+}
+
+fn infer_audio_meta(path: &str, mime_hint: Option<&str>) -> (String, String) {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("m4a")
+        .to_lowercase();
+    let mime = mime_hint
+        .map(|m| m.split(';').next().unwrap_or(m).trim().to_string())
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| match ext.as_str() {
+            "webm" => "audio/webm".to_string(),
+            "ogg" => "audio/ogg".to_string(),
+            "wav" => "audio/wav".to_string(),
+            "mp3" => "audio/mpeg".to_string(),
+            _ => "audio/mp4".to_string(),
+        });
+    (format!("voice2notes_capture.{ext}"), mime)
+}
+
+fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() || b == b'=' {
+            continue;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return Err("flux base64 audio invalide".to_string()),
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
 }

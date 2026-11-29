@@ -6,20 +6,26 @@ import { listen } from '@tauri-apps/api/event';
 import {
   approveProposal,
   assistantAsk,
+  discardTempAudioCapture,
   feedDictationUtterance,
   finishAndOrganizeWithAudio,
   getAppStatus,
   getConfig,
+  getLlmUsage,
   isTauriRuntime,
   listPendingProposals,
   previewEditedProposal,
   probeLlmInstances,
+  processCapturedRecordingWithAi,
   processInboxDrafts,
   rejectProposal,
+  resetLlmUsage,
   saveConfig,
+  saveTempAudioCapture,
   semanticReindex,
   semanticSearch,
   startDictationSession,
+  storeCapturedRecording,
   syncAiMergeConflict,
   syncListConflicts,
   syncNow,
@@ -40,6 +46,7 @@ import {
   workflowRun,
   workflowSave,
 } from './services/tauri-bridge';
+import { DesktopAudioRecorder, isMediaRecorderSupported } from './services/audio-recorder';
 import {
   getNativeRecorderStatus,
   openAndroidShortcutSettings,
@@ -58,6 +65,7 @@ import type {
   DictationSession,
   GitCommitSummary,
   LlmProbeReport,
+  LlmUsageSummary,
   MultiSyncReport,
   NoteDocument,
   PendingProposalBundle,
@@ -70,7 +78,11 @@ import type {
   WorkflowRunReport,
 } from './types';
 import { bindAssistantEvents, renderAssistantView } from './views/assistant';
-import { bindDictaphoneEvents, renderDictaphoneView } from './views/dictaphone';
+import {
+  bindDictaphoneEvents,
+  renderDictaphoneView,
+  type CapturedRecordingDraft,
+} from './views/dictaphone';
 import { bindExplorerEvents, renderExplorerView, type EditorTab } from './views/explorer';
 import { bindProposalsEvents, renderProposalsView } from './views/proposals';
 import { bindSettingsEvents, renderSettingsView } from './views/settings';
@@ -139,7 +151,13 @@ interface GlobalState {
   activeView: ViewId;
   status: AppStatus | null;
   config: AppConfig | null;
+  configError: string | null;
+  llmUsage: LlmUsageSummary | null;
   session: DictationSession | null;
+  isRecording: boolean;
+  recordingElapsedSec: number;
+  capturedRecording: CapturedRecordingDraft | null;
+  existingThemes: string[];
   analyzing: boolean;
   dictaphoneError: string | null;
   proposals: PendingProposalBundle[];
@@ -183,7 +201,13 @@ const state: GlobalState = {
   activeView: 'dictaphone',
   status: null,
   config: null,
+  configError: null,
+  llmUsage: null,
   session: null,
+  isRecording: false,
+  recordingElapsedSec: 0,
+  capturedRecording: null,
+  existingThemes: [],
   analyzing: false,
   dictaphoneError: null,
   proposals: [],
@@ -225,6 +249,10 @@ const state: GlobalState = {
 
 let recognition: BrowserSpeechRecognition | null = null;
 let nativeVoiceSupported = false;
+const desktopRecorder = new DesktopAudioRecorder();
+let recordingTimerId: number | null = null;
+let recordingStartedAtMs = 0;
+let stoppingRecording = false;
 
 function badgeForAvailability(avail: RouterAvailability): {
   type: 'success' | 'warning' | 'error';
@@ -377,34 +405,368 @@ async function handleSyncNow(): Promise<void> {
   }
 }
 
-async function handleToggleRecord(): Promise<void> {
-  if (state.session?.status === 'recording') {
-    stopBrowserSpeech();
-    let audioPath: string | null = null;
-    if (nativeVoiceSupported) {
-      const stopRes = await stopNativeListening();
-      audioPath = stopRes.audioFilePath;
+function extractThemeNames(rootEntries: VaultEntry[]): string[] {
+  return rootEntries
+    .filter(
+      (e) =>
+        e.kind === 'directory' &&
+        !e.name.startsWith('.') &&
+        e.name !== '_inbox' &&
+        e.name !== '_recordings',
+    )
+    .map((e) => e.name)
+    .sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' }));
+}
+
+async function refreshThemes(): Promise<string[]> {
+  try {
+    const rootEntries = await vaultListDir(null);
+    state.existingThemes = extractThemeNames(rootEntries);
+  } catch {
+    // Garde la liste connue
+  }
+  return state.existingThemes;
+}
+
+async function refreshLlmUsage(): Promise<void> {
+  try {
+    state.llmUsage = await getLlmUsage();
+  } catch {
+    // Ignore
+  }
+}
+
+async function loadSettingsData(): Promise<void> {
+  state.configError = null;
+  const [cfgRes, usageRes] = await Promise.allSettled([getConfig(), getLlmUsage()]);
+  if (cfgRes.status === 'fulfilled') {
+    state.config = cfgRes.value;
+  } else {
+    state.configError = String(cfgRes.reason);
+  }
+  if (usageRes.status === 'fulfilled') {
+    state.llmUsage = usageRes.value;
+  }
+  render();
+}
+
+function startRecordingTimer(): void {
+  stopRecordingTimer();
+  recordingStartedAtMs = Date.now();
+  state.recordingElapsedSec = 0;
+  recordingTimerId = window.setInterval(() => {
+    if (!state.isRecording) {
+      stopRecordingTimer();
+      return;
     }
-    await handleFinishAndOrganize(audioPath);
+    state.recordingElapsedSec = Math.floor((Date.now() - recordingStartedAtMs) / 1000);
+    if (state.activeView === 'dictaphone') {
+      render();
+    }
+  }, 1000);
+}
+
+function stopRecordingTimer(): void {
+  if (recordingTimerId !== null) {
+    window.clearInterval(recordingTimerId);
+    recordingTimerId = null;
+  }
+}
+
+function revokePreviewUrl(draft: CapturedRecordingDraft | null): void {
+  if (draft?.audioPreviewUrl) {
+    try {
+      URL.revokeObjectURL(draft.audioPreviewUrl);
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+function defaultCaptureTitle(): string {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `Note vocale ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}h${pad(now.getMinutes())}`;
+}
+
+async function openPostRecordingWizard(opts: {
+  audioFilePath: string | null;
+  audioPreviewUrl: string | null;
+  mimeType: string | null;
+  durationMs: number;
+  sizeBytes: number;
+}): Promise<void> {
+  const themes = await refreshThemes();
+  const rawSegments = (state.session?.segments ?? []).map((s) => s.text.trim()).filter(Boolean);
+  const rawTranscript = rawSegments.join('\n');
+
+  if (!opts.audioFilePath && !rawTranscript) {
+    state.session = null;
+    render();
+    showToast('Enregistrement arrêté (aucune donnée capturée)');
     return;
   }
-  state.dictaphoneError = null;
-  state.session = await startDictationSession();
-  if (nativeVoiceSupported) {
+
+  const dictatedTheme = state.session?.current_theme?.trim() ?? '';
+  let selectedTheme = themes[0] ?? '__new__';
+  let newThemeName = '';
+  if (dictatedTheme) {
+    const matched = themes.find((t) => t.toLowerCase() === dictatedTheme.toLowerCase());
+    if (matched) {
+      selectedTheme = matched;
+    } else {
+      selectedTheme = '__new__';
+      newThemeName = dictatedTheme;
+    }
+  }
+
+  revokePreviewUrl(state.capturedRecording);
+  state.capturedRecording = {
+    audioFilePath: opts.audioFilePath,
+    audioPreviewUrl: opts.audioPreviewUrl,
+    mimeType: opts.mimeType,
+    durationMs: opts.durationMs,
+    sizeBytes: opts.sizeBytes,
+    rawTranscript,
+    cleanedMarkdown: rawTranscript,
+    title: defaultCaptureTitle(),
+    selectedTheme,
+    newThemeName,
+    tags: [],
+    mode: 'choose',
+    keepAudioFile: Boolean(opts.audioFilePath),
+    processingAi: false,
+    saving: false,
+    aiModelUsed: null,
+    aiEndpointUsed: null,
+    error: null,
+  };
+  render();
+  showToast('Enregistrement terminé — choisis comment le traiter');
+}
+
+async function handleToggleRecord(): Promise<void> {
+  if (state.isRecording) {
+    if (stoppingRecording) return;
+    stoppingRecording = true;
+    state.isRecording = false;
+    stopRecordingTimer();
+    stopBrowserSpeech();
+    render();
+
     try {
+      let audioFilePath: string | null = null;
+      let audioPreviewUrl: string | null = null;
+      let mimeType: string | null = null;
+      let durationMs = Math.max(0, Date.now() - recordingStartedAtMs);
+      let sizeBytes = 0;
+
+      if (nativeVoiceSupported) {
+        try {
+          const stopRes = await stopNativeListening();
+          audioFilePath = stopRes.audioFilePath ?? null;
+          mimeType = audioFilePath ? 'audio/mp4' : null;
+          if (stopRes.durationMs > 0) durationMs = stopRes.durationMs;
+        } catch (err) {
+          state.dictaphoneError = `Arrêt micro natif : ${String(err)}`;
+        }
+      } else if (desktopRecorder.isRecording) {
+        const recorded = await desktopRecorder.stop();
+        if (recorded) {
+          audioPreviewUrl = recorded.previewUrl;
+          mimeType = recorded.mimeType;
+          durationMs = recorded.durationMs;
+          sizeBytes = recorded.sizeBytes;
+          try {
+            const saved = await saveTempAudioCapture(recorded.base64, recorded.mimeType);
+            audioFilePath = saved.audio_file_path;
+            sizeBytes = saved.size_bytes;
+          } catch (err) {
+            state.dictaphoneError = `Sauvegarde audio temporaire : ${String(err)}`;
+          }
+        }
+      }
+
+      await openPostRecordingWizard({
+        audioFilePath,
+        audioPreviewUrl,
+        mimeType,
+        durationMs,
+        sizeBytes,
+      });
+    } finally {
+      stoppingRecording = false;
+      render();
+    }
+    return;
+  }
+
+  // Démarrage d'un nouvel enregistrement
+  state.dictaphoneError = null;
+  revokePreviewUrl(state.capturedRecording);
+  state.capturedRecording = null;
+
+  try {
+    state.session = await startDictationSession();
+  } catch (err) {
+    state.dictaphoneError = `Impossible d'ouvrir la session : ${String(err)}`;
+    render();
+    return;
+  }
+
+  if (nativeVoiceSupported) {
+    state.isRecording = true;
+    startRecordingTimer();
+    render();
+    try {
+      // Enregistrement audio continu silencieux (enableLiveStt=false) : zéro bip toutes les 3s.
       await startNativeListening(
         state.config?.voice.language ?? 'fr',
         state.config?.voice.wake_word ?? 'Application',
         true,
+        false,
       );
+      showToast('Enregistrement démarré');
     } catch (err) {
+      state.isRecording = false;
+      stopRecordingTimer();
+      state.session = null;
       state.dictaphoneError = String(err);
+      render();
     }
-  } else {
-    startBrowserSpeech();
+    return;
   }
+
+  // Desktop : capture micro réelle via MediaRecorder (+ Web Speech optionnel si disponible)
+  if (isMediaRecorderSupported()) {
+    try {
+      await desktopRecorder.start();
+      state.isRecording = true;
+      startRecordingTimer();
+      startBrowserSpeech();
+      render();
+      showToast('Enregistrement micro démarré');
+      return;
+    } catch (err) {
+      state.dictaphoneError = `Accès micro refusé ou indisponible : ${String(err)}`;
+      state.session = null;
+      render();
+      return;
+    }
+  }
+
+  // Fallback sans MediaRecorder : session texte/Web Speech uniquement
+  state.isRecording = true;
+  startRecordingTimer();
+  startBrowserSpeech();
   render();
-  showToast('Mode dictaphone démarré');
+  showToast('Session de dictée démarrée');
+}
+
+async function handleCleanCapturedWithAi(): Promise<void> {
+  const cap = state.capturedRecording;
+  if (!cap) return;
+  cap.mode = 'ai_cleaned';
+  cap.processingAi = true;
+  cap.error = null;
+  render();
+
+  try {
+    const res = await processCapturedRecordingWithAi(
+      cap.audioFilePath,
+      cap.mimeType,
+      cap.rawTranscript || null,
+    );
+    cap.rawTranscript = res.raw_transcript;
+    cap.cleanedMarkdown = res.cleaned_markdown;
+    cap.title = res.suggested_title || cap.title;
+    cap.tags = res.suggested_tags;
+    cap.aiModelUsed = res.model_used;
+    cap.aiEndpointUsed = res.endpoint_used;
+
+    const themes = await refreshThemes();
+    if (res.suggested_theme) {
+      const matched = themes.find(
+        (t) => t.toLowerCase() === res.suggested_theme!.toLowerCase(),
+      );
+      if (matched) {
+        cap.selectedTheme = matched;
+        cap.newThemeName = '';
+      } else {
+        cap.selectedTheme = '__new__';
+        cap.newThemeName = res.suggested_theme;
+      }
+    }
+    await refreshLlmUsage();
+    showToast(`Note nettoyée via ${res.model_used}`);
+  } catch (err) {
+    cap.error = String(err);
+    await refreshLlmUsage();
+  } finally {
+    cap.processingAi = false;
+    render();
+  }
+}
+
+async function handleStoreCaptured(payload: {
+  theme: string;
+  title: string;
+  markdownBody: string;
+  keepAudioFile: boolean;
+}): Promise<void> {
+  const cap = state.capturedRecording;
+  if (!cap) return;
+  if (!payload.theme.trim()) {
+    cap.error = 'Choisis un thème existant ou saisis le nom d’un nouveau thème.';
+    render();
+    return;
+  }
+
+  cap.saving = true;
+  cap.error = null;
+  render();
+
+  try {
+    const report = await storeCapturedRecording({
+      theme: payload.theme,
+      title: payload.title,
+      markdown_body: payload.markdownBody,
+      tags: cap.tags,
+      audio_file_path: cap.audioFilePath,
+      keep_audio_file: payload.keepAudioFile,
+    });
+    revokePreviewUrl(cap);
+    state.capturedRecording = null;
+    state.session = null;
+    await refreshThemes();
+    await loadExplorerDir(report.theme);
+    await openNoteByPath(report.note_path);
+    showToast(
+      report.created_theme
+        ? `Thème « ${report.theme} » créé et note enregistrée`
+        : `Note enregistrée dans « ${report.theme} »`,
+    );
+  } catch (err) {
+    cap.error = String(err);
+    cap.saving = false;
+    render();
+  }
+}
+
+async function handleDiscardCaptured(): Promise<void> {
+  const cap = state.capturedRecording;
+  if (cap) {
+    revokePreviewUrl(cap);
+    try {
+      await discardTempAudioCapture(cap.audioFilePath);
+    } catch {
+      // Ignore
+    }
+  }
+  state.capturedRecording = null;
+  state.session = null;
+  render();
+  showToast('Enregistrement supprimé');
 }
 
 async function handleFeedUtterance(text: string): Promise<void> {
@@ -428,14 +790,17 @@ async function handleFeedUtterance(text: string): Promise<void> {
       if (!nativeVoiceSupported) startBrowserSpeech();
       showToast('Dictée reprise');
     } else if (cmd.type === 'stop_and_process') {
-      stopBrowserSpeech();
-      let audioPath: string | null = null;
-      if (nativeVoiceSupported) {
-        const stopRes = await stopNativeListening();
-        audioPath = stopRes.audioFilePath;
+      if (state.isRecording) {
+        await handleToggleRecord();
+      } else {
+        await openPostRecordingWizard({
+          audioFilePath: null,
+          audioPreviewUrl: null,
+          mimeType: null,
+          durationMs: 0,
+          sizeBytes: 0,
+        });
       }
-      render();
-      await handleFinishAndOrganize(audioPath);
       return;
     }
   }
@@ -443,6 +808,13 @@ async function handleFeedUtterance(text: string): Promise<void> {
 }
 
 async function handleFinishAndOrganize(audioFilePath: string | null = null): Promise<void> {
+  if (!state.session && !audioFilePath) {
+    showToast('Aucun contenu à organiser');
+    return;
+  }
+  if (!state.session && audioFilePath) {
+    state.session = await startDictationSession();
+  }
   if (!state.session || (state.session.segments.length === 0 && !audioFilePath)) {
     state.session = null;
     stopBrowserSpeech();
@@ -457,7 +829,10 @@ async function handleFinishAndOrganize(audioFilePath: string | null = null): Pro
 
   try {
     const res = await finishAndOrganizeWithAudio(audioFilePath, Boolean(audioFilePath));
+    revokePreviewUrl(state.capturedRecording);
+    state.capturedRecording = null;
     state.session = null;
+    await refreshLlmUsage();
     if (res.outcome.outcome === 'proposal_ready') {
       await loadProposals();
       state.activeView = 'proposals';
@@ -470,6 +845,7 @@ async function handleFinishAndOrganize(audioFilePath: string | null = null): Pro
     }
   } catch (err) {
     state.dictaphoneError = String(err);
+    await refreshLlmUsage();
     render();
   } finally {
     state.analyzing = false;
@@ -483,6 +859,7 @@ async function handleProcessInbox(): Promise<void> {
   try {
     const bundles = await processInboxDrafts();
     await loadProposals();
+    await refreshLlmUsage();
     if (bundles.length > 0) {
       state.activeView = 'proposals';
       showToast(`${bundles.length} proposition(s) générée(s) depuis _inbox/`);
@@ -502,11 +879,15 @@ function renderActiveViewMarkup(): string {
     case 'dictaphone':
       return renderDictaphoneView({
         session: state.session,
+        isRecording: state.isRecording,
+        elapsedSec: state.recordingElapsedSec,
         analyzing: state.analyzing,
         wakeWord: state.config?.voice.wake_word ?? 'Application',
         status: state.status,
-        speechApiSupported: nativeVoiceSupported || getSpeechCtor() !== null,
+        audioCaptureSupported: nativeVoiceSupported || isMediaRecorderSupported(),
         lastError: state.dictaphoneError,
+        captured: state.capturedRecording,
+        existingThemes: state.existingThemes,
       });
     case 'proposals':
       return renderProposalsView({
@@ -550,6 +931,8 @@ function renderActiveViewMarkup(): string {
     case 'settings':
       return renderSettingsView({
         config: state.config,
+        configError: state.configError,
+        llmUsage: state.llmUsage,
         probeReport: state.probeReport,
         probing: state.probing,
         saving: state.savingSettings,
@@ -565,8 +948,33 @@ function bindActiveViewEvents(mainEl: HTMLElement): void {
       bindDictaphoneEvents(mainEl, {
         onToggleRecord: () => void handleToggleRecord(),
         onFeedUtterance: (text) => void handleFeedUtterance(text),
-        onFinishAndOrganize: () => void handleFinishAndOrganize(),
+        onFinishToWizard: () =>
+          void openPostRecordingWizard({
+            audioFilePath: null,
+            audioPreviewUrl: null,
+            mimeType: null,
+            durationMs: 0,
+            sizeBytes: 0,
+          }),
         onProcessInbox: () => void handleProcessInbox(),
+        onChooseRawStore: () => {
+          if (!state.capturedRecording) return;
+          state.capturedRecording.mode = 'raw';
+          state.capturedRecording.error = null;
+          render();
+        },
+        onCleanWithAi: () => void handleCleanCapturedWithAi(),
+        onAutoOrganizeAgent: () => {
+          const audioPath = state.capturedRecording?.audioFilePath ?? null;
+          void handleFinishAndOrganize(audioPath);
+        },
+        onDiscardCaptured: () => void handleDiscardCaptured(),
+        onUpdateCapturedDraft: (patch) => {
+          if (!state.capturedRecording) return;
+          Object.assign(state.capturedRecording, patch);
+          render();
+        },
+        onStoreCaptured: (payload) => void handleStoreCaptured(payload),
       });
       break;
 
@@ -976,6 +1384,8 @@ function bindActiveViewEvents(mainEl: HTMLElement): void {
         mainEl,
         {
           config: state.config,
+          configError: state.configError,
+          llmUsage: state.llmUsage,
           probeReport: state.probeReport,
           probing: state.probing,
           saving: state.savingSettings,
@@ -983,6 +1393,20 @@ function bindActiveViewEvents(mainEl: HTMLElement): void {
           lastSyncReport: state.lastSyncReport,
         },
         {
+          onReloadConfig: () => void loadSettingsData(),
+          onRefreshUsage: () =>
+            void refreshLlmUsage().then(() => {
+              render();
+              showToast('Consommation LLM actualisée');
+            }),
+          onResetUsage: () =>
+            void resetLlmUsage()
+              .then((empty) => {
+                state.llmUsage = empty;
+                render();
+                showToast('Compteurs de consommation réinitialisés');
+              })
+              .catch((err) => showToast(`Erreur réinitialisation : ${String(err)}`)),
           onProbe: () => {
             state.probing = true;
             render();
@@ -990,6 +1414,7 @@ function bindActiveViewEvents(mainEl: HTMLElement): void {
               .then(async (report) => {
                 state.probeReport = report;
                 await refreshStatus();
+                await refreshLlmUsage();
                 showToast('Test FreeLLMAPI terminé');
               })
               .catch((err) => showToast(`Erreur test : ${String(err)}`))
@@ -1005,6 +1430,7 @@ function bindActiveViewEvents(mainEl: HTMLElement): void {
             void saveConfig(updated)
               .then(async (saved) => {
                 state.config = saved;
+                state.configError = null;
                 await refreshStatus();
                 showToast('Paramètres enregistrés');
               })
@@ -1143,6 +1569,8 @@ function render(): void {
         void loadProposals();
       } else if (target === 'assistant') {
         void loadWorkflows();
+      } else if (target === 'settings') {
+        void loadSettingsData();
       } else {
         render();
       }
@@ -1181,11 +1609,20 @@ async function bootstrap(): Promise<void> {
     syncListConflicts(),
     workflowList(),
     getNativeRecorderStatus(),
+    getLlmUsage(),
   ]);
 
-  if (results[0].status === 'fulfilled') state.config = results[0].value;
+  if (results[0].status === 'fulfilled') {
+    state.config = results[0].value;
+    state.configError = null;
+  } else {
+    state.configError = String(results[0].reason);
+  }
   if (results[1].status === 'fulfilled') state.proposals = results[1].value;
-  if (results[2].status === 'fulfilled') state.entries = results[2].value;
+  if (results[2].status === 'fulfilled') {
+    state.entries = results[2].value;
+    state.existingThemes = extractThemeNames(results[2].value);
+  }
   if (results[3].status === 'fulfilled') state.conflicts = results[3].value;
   if (results[4].status === 'fulfilled') {
     state.savedWorkflows = results[4].value.saved;
@@ -1193,6 +1630,13 @@ async function bootstrap(): Promise<void> {
   }
   if (results[5].status === 'fulfilled') {
     nativeVoiceSupported = results[5].value.platformSupported;
+    if (results[5].value.listening) {
+      state.isRecording = true;
+      startRecordingTimer();
+    }
+  }
+  if (results[6].status === 'fulfilled') {
+    state.llmUsage = results[6].value;
   }
 
   render();
@@ -1221,13 +1665,25 @@ async function bootstrap(): Promise<void> {
           }
         },
         onStateChanged: (ev) => {
-          if (ev.listening && !state.session) {
+          if (ev.listening && !state.isRecording) {
+            state.isRecording = true;
+            startRecordingTimer();
             void startDictationSession().then((s) => {
               state.session = s;
               render();
             });
-          } else if (!ev.listening && state.session?.status === 'recording') {
-            void handleFinishAndOrganize(ev.audioFilePath);
+          } else if (!ev.listening && state.isRecording && !stoppingRecording) {
+            // Arrêt déclenché depuis la notification / tuile rapide Android
+            state.isRecording = false;
+            stopRecordingTimer();
+            const elapsedMs = Math.max(0, Date.now() - recordingStartedAtMs);
+            void openPostRecordingWizard({
+              audioFilePath: ev.audioFilePath ?? null,
+              audioPreviewUrl: null,
+              mimeType: ev.audioFilePath ? 'audio/mp4' : null,
+              durationMs: elapsedMs,
+              sizeBytes: 0,
+            });
           }
         },
       });

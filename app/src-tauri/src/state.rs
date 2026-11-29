@@ -1,15 +1,16 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use voice2notes_git_vault::{GitAuthor, GitVault};
-use voice2notes_llm_client::{FailoverRouterConfig, FreeLlmRouter};
+use voice2notes_llm_client::{FailoverRouterConfig, FreeLlmRouter, LlmUsageStore};
 use voice2notes_note_organizer::{
     AgentConfig, ClassificationProposal, DictationSession, VoiceCommandConfig,
 };
 use voice2notes_sync_engine::SyncConfig;
 
 const CONFIG_FILENAME: &str = "voice2notes-config.json";
+const USAGE_FILENAME: &str = "llm-usage.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -36,10 +37,12 @@ impl AppConfig {
 }
 
 pub struct AppState {
+    data_dir: PathBuf,
     config_path: PathBuf,
     pub config: Mutex<AppConfig>,
     pub active_session: Mutex<Option<DictationSession>>,
     pub pending_proposals: Mutex<Vec<ClassificationProposal>>,
+    pub usage_store: Arc<LlmUsageStore>,
 }
 
 impl AppState {
@@ -66,12 +69,20 @@ impl AppState {
         GitVault::init_or_open(&config.vault_path, config.git_author.clone())
             .map_err(|e| format!("initialisation GitVault impossible : {e}"))?;
 
+        let usage_store = Arc::new(LlmUsageStore::load_or_new(data_dir.join(USAGE_FILENAME)));
+
         Ok(Self {
+            data_dir: data_dir.to_path_buf(),
             config_path,
             config: Mutex::new(config),
             active_session: Mutex::new(None),
             pending_proposals: Mutex::new(Vec::new()),
+            usage_store,
         })
+    }
+
+    pub fn captures_dir(&self) -> PathBuf {
+        self.data_dir.join("captures")
     }
 
     pub fn current_config(&self) -> AppConfig {
@@ -101,6 +112,8 @@ impl AppState {
 
     pub fn build_router(&self) -> Result<FreeLlmRouter, String> {
         let cfg = self.current_config();
-        FreeLlmRouter::new(cfg.llm).map_err(|e| format!("initialisation FreeLlmRouter : {e}"))
+        FreeLlmRouter::new(cfg.llm)
+            .map(|r| r.with_usage_store(Arc::clone(&self.usage_store)))
+            .map_err(|e| format!("initialisation FreeLlmRouter : {e}"))
     }
 }
