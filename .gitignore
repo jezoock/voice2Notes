@@ -6,6 +6,7 @@
 # Node / Frontend
 node_modules/
 app/dist/
+app/public/dot-stash/
 .vite/
 *.tsbuildinfo
 

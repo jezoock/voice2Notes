@@ -1,9 +1,20 @@
 <!doctype html>
-<html lang="fr">
+<html lang="fr" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>voice2Notes</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('v2n-theme');
+          if (saved === 'light' || saved === 'dark') {
+            document.documentElement.setAttribute('data-theme', saved);
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <script type="module" src="/dot-stash/dot-stash.esm.js"></script>
   </head>
   <body>
     <div id="app"></div>

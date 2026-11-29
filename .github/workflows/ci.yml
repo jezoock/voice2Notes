@@ -57,7 +57,10 @@ jobs:
 
       - name: Build production bundle
         working-directory: app
-        run: npm run build
+        run: |
+          npm run build
+          test -f dist/dot-stash/dot-stash.esm.js
+          ls dist/dot-stash/p-*.entry.js | head -n 5
 
   tauri-backend:
     name: Tauri v2 Backend (fmt, clippy, check)

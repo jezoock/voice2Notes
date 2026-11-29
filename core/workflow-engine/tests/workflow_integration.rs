@@ -99,6 +99,7 @@ fn router_for(base_url: String) -> FreeLlmRouter {
             timeout_ms: 2_000,
         },
         backup_server: None,
+        external_sources: Vec::new(),
         competency: CompetencyPolicy::default(),
         primary_cooldown_secs: 60,
     })

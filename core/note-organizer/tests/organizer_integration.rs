@@ -219,6 +219,7 @@ async fn multi_turn_tool_calling_inspects_vault_previews_diff_and_applies_commit
     let router = FreeLlmRouter::new(FailoverRouterConfig {
         primary_local: instance(llm_url),
         backup_server: None,
+        external_sources: Vec::new(),
         competency: CompetencyPolicy::default(),
         primary_cooldown_secs: 60,
     })
@@ -314,6 +315,7 @@ async fn fails_over_to_backup_server_when_primary_phone_exhausted() {
     let router = FreeLlmRouter::new(FailoverRouterConfig {
         primary_local: instance(primary_url),
         backup_server: Some(instance(backup_url)),
+        external_sources: Vec::new(),
         competency: CompetencyPolicy::default(),
         primary_cooldown_secs: 60,
     })
@@ -353,6 +355,7 @@ async fn queues_in_inbox_when_offline_then_processes_and_cleans_inbox_on_reconne
     let offline_router = FreeLlmRouter::new(FailoverRouterConfig {
         primary_local: instance(format!("http://127.0.0.1:{closed_port}/v1")),
         backup_server: None,
+        external_sources: Vec::new(),
         competency: CompetencyPolicy::default(),
         primary_cooldown_secs: 60,
     })
@@ -406,6 +409,7 @@ async fn queues_in_inbox_when_offline_then_processes_and_cleans_inbox_on_reconne
     let online_router = FreeLlmRouter::new(FailoverRouterConfig {
         primary_local: instance(online_url),
         backup_server: None,
+        external_sources: Vec::new(),
         competency: CompetencyPolicy::default(),
         primary_cooldown_secs: 60,
     })

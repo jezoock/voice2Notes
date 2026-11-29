@@ -1,15 +1,172 @@
-:root {
+@use 'dot-stash/scss/engine' as *;
+
+// Enregistre toutes les icônes dot-stash utilisées par voice2Notes (le thème default n'en inclut que 29 alias).
+$v2n-icons: (
+  play,
+  stop,
+  ok,
+  ok-circle,
+  folder,
+  folder-open,
+  doc,
+  docs,
+  chat,
+  cog,
+  pencil,
+  trash,
+  arrows-cw,
+  menu,
+  eye,
+  eye-off,
+  ccw,
+  upload-cloud,
+  plus,
+  minus,
+  search,
+  left,
+  right,
+  up,
+  down,
+  sliders,
+  info,
+  attention,
+  cancel,
+  lock,
+  star
+);
+
+.ds-icon {
+  @each $icon in $v2n-icons {
+    &.--#{$icon}::before {
+      @include ds-icon-content($icon);
+    }
+  }
+}
+
+@include ds-icon-tokens();
+
+// ============================================================================
+// Thème Sombre (par défaut) & Thème Clair
+// ============================================================================
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --v2n-surface: #0b1120;
+  --v2n-card: #111827;
+  --v2n-subsurface: #182234;
+  --v2n-hover: #1e293b;
+  --v2n-border: #273549;
+  --v2n-border-strong: #3b4c66;
+  --v2n-text: #f1f5f9;
+  --v2n-muted: #94a3b8;
+  --v2n-accent: #3b82f6;
+  --v2n-accent-hover: #2563eb;
+  --v2n-accent-soft: rgb(59 130 246 / 16%);
+  --v2n-accent-border: rgb(59 130 246 / 40%);
+  --v2n-danger: #ef4444;
+  --v2n-danger-hover: #dc2626;
+  --v2n-code-bg: #020617;
+  --v2n-code-fg: #e2e8f0;
+  --v2n-inline-code-bg: rgb(148 163 184 / 16%);
+  --v2n-diff-add-bg: rgb(22 163 74 / 20%);
+  --v2n-diff-add-fg: #86efac;
+  --v2n-diff-rem-bg: rgb(220 38 38 / 20%);
+  --v2n-diff-rem-fg: #fca5a5;
+  --v2n-shadow: 0 2px 10px rgb(0 0 0 / 32%);
+
+  // Surcharge des tokens dot-stash pour un thème sombre cohérent
+  ds-field {
+    --ds-field-label-color: #e2e8f0;
+    --ds-field-hint-color: #94a3b8;
+    --ds-field-background: #0f172a;
+    --ds-field-readonly-background: #1e293b;
+    --ds-field-border-color: #334155;
+    --ds-field-addon-background: #1e293b;
+    --ds-field-addon-color: #cbd5e1;
+  }
+
+  ds-alert {
+    --ds-alert-background: #182234;
+    --ds-alert-color: #f1f5f9;
+  }
+
+  ds-panel {
+    --ds-panel-border-color: #273549;
+    --ds-panel-tab-color: #cbd5e1;
+    --ds-panel-active-color: #60a5fa;
+  }
+
+  ds-breadcrumb {
+    --ds-breadcrumb-color: #60a5fa;
+    --ds-breadcrumb-hover-color: #93c5fd;
+    --ds-breadcrumb-current-color: #f8fafc;
+    --ds-breadcrumb-separator-color: #64748b;
+  }
+
+  ds-sidebar {
+    --ds-sidebar-background: #111827;
+  }
+
+  ds-toggle {
+    --ds-toggle-color: #475569;
+    --ds-toggle-checked-color: #3b82f6;
+    --ds-toggle-track-color: #334155;
+    --ds-toggle-knob-color: #f8fafc;
+  }
+
+  ds-toaster {
+    --ds-toaster-background: #1e293b;
+    --ds-toaster-color: #f8fafc;
+  }
+}
+
+[data-theme='light'] {
+  color-scheme: light;
   --v2n-surface: #f8fafc;
   --v2n-card: #ffffff;
+  --v2n-subsurface: #f1f5f9;
+  --v2n-hover: #f1f5f9;
   --v2n-border: #e2e8f0;
+  --v2n-border-strong: #cbd5e1;
+  --v2n-text: #0f172a;
   --v2n-muted: #64748b;
   --v2n-accent: #2563eb;
+  --v2n-accent-hover: #1d4ed8;
   --v2n-accent-soft: #eff6ff;
+  --v2n-accent-border: #bfdbfe;
   --v2n-danger: #dc2626;
+  --v2n-danger-hover: #b91c1c;
+  --v2n-code-bg: #0f172a;
+  --v2n-code-fg: #e2e8f0;
+  --v2n-inline-code-bg: rgb(15 23 42 / 7%);
   --v2n-diff-add-bg: #dcfce7;
   --v2n-diff-add-fg: #166534;
   --v2n-diff-rem-bg: #fee2e2;
   --v2n-diff-rem-fg: #991b1b;
+  --v2n-shadow: 0 1px 3px rgb(15 23 42 / 6%);
+
+  ds-field {
+    --ds-field-label-color: #0f172a;
+    --ds-field-hint-color: #64748b;
+    --ds-field-background: #ffffff;
+    --ds-field-readonly-background: #f1f5f9;
+    --ds-field-border-color: #cbd5e1;
+  }
+
+  ds-alert {
+    --ds-alert-background: #f1f5f9;
+    --ds-alert-color: #0f172a;
+  }
+
+  ds-panel {
+    --ds-panel-border-color: #e2e8f0;
+    --ds-panel-tab-color: #334155;
+    --ds-panel-active-color: #2563eb;
+  }
+
+  ds-sidebar {
+    --ds-sidebar-background: #ffffff;
+  }
 }
 
 * {
@@ -22,7 +179,36 @@ body {
   padding: 0;
   min-height: 100%;
   background: var(--v2n-surface);
-  color: #0f172a;
+  color: var(--v2n-text);
+}
+
+code {
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.3rem;
+  background: var(--v2n-inline-code-bg);
+}
+
+pre code {
+  padding: 0;
+  background: transparent;
+}
+
+input:not([type='checkbox'], [type='radio'], [type='range']),
+select,
+textarea {
+  background-color: var(--ds-field-background, var(--v2n-surface));
+  color: var(--v2n-text);
+  border-color: var(--v2n-border-strong);
+}
+
+// Empêche ds-sidebar d'occuper un espace fantôme avant hydratation ou sur Desktop
+ds-sidebar:not(.hydrated) {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 // Neutralise les marges globales de dot-stash/_base.scss dans les conteneurs flex
@@ -30,7 +216,8 @@ body {
 .v2n-stack > pre,
 .v2n-card p.v2n-muted,
 .v2n-dictaphone-status p,
-.v2n-confirm-dialog p {
+.v2n-confirm-dialog p,
+ds-breadcrumb.ds-breadcrumb {
   margin: 0;
 }
 
@@ -51,12 +238,20 @@ ds-field {
   }
 }
 
+ds-panel {
+  .ds-panel__title,
+  .ds-panel__control {
+    color: var(--v2n-text);
+  }
+}
+
 ds-toaster {
   --ds-toaster-min-width: 280px;
   --ds-toaster-padding: 0.85rem 1.1rem;
 
   .ds-toaster__container {
     border-radius: 0.65rem;
+    border: 1px solid var(--v2n-border);
     max-width: 440px;
   }
 }
@@ -74,6 +269,12 @@ ds-toaster {
   background: var(--v2n-card);
   border-bottom: 1px solid var(--v2n-border);
   padding: 0.5rem 0.9rem;
+}
+
+.v2n-topbar__left {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
 }
 
 .v2n-brand {
@@ -103,25 +304,25 @@ ds-toaster {
   align-items: center;
   justify-content: center;
   gap: 0.4rem;
-  min-height: 2.35rem;
-  min-width: 2.35rem;
-  padding: 0.4rem 0.8rem;
+  min-height: 2.3rem;
+  min-width: 2.3rem;
+  padding: 0.38rem 0.78rem;
   border: 1px solid var(--v2n-border);
   border-radius: 0.5rem;
-  background: var(--v2n-card);
-  color: inherit;
+  background: var(--v2n-subsurface);
+  color: var(--v2n-text);
   font: inherit;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   cursor: pointer;
   transition: background-color 0.12s ease, border-color 0.12s ease;
 
   &:hover:not(:disabled) {
-    background: var(--v2n-surface);
-    border-color: #cbd5e1;
+    background: var(--v2n-hover);
+    border-color: var(--v2n-border-strong);
   }
 
   &:disabled {
-    opacity: 0.55;
+    opacity: 0.5;
     cursor: not-allowed;
   }
 
@@ -131,8 +332,8 @@ ds-toaster {
     color: #ffffff;
 
     &:hover:not(:disabled) {
-      background: #1d4ed8;
-      border-color: #1d4ed8;
+      background: var(--v2n-accent-hover);
+      border-color: var(--v2n-accent-hover);
     }
   }
 
@@ -142,8 +343,8 @@ ds-toaster {
     color: #ffffff;
 
     &:hover:not(:disabled) {
-      background: #b91c1c;
-      border-color: #b91c1c;
+      background: var(--v2n-danger-hover);
+      border-color: var(--v2n-danger-hover);
     }
   }
 }
@@ -151,7 +352,7 @@ ds-toaster {
 .v2n-sidebar-nav {
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 0.3rem;
   padding: 0.5rem 0;
 }
 
@@ -164,15 +365,16 @@ ds-toaster {
   border: 0;
   border-radius: 0.5rem;
   background: transparent;
-  color: inherit;
+  color: var(--v2n-text);
   font: inherit;
-  font-size: 0.93rem;
+  font-size: 0.92rem;
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.12s ease, color 0.12s ease;
 
   &:hover {
-    background: var(--v2n-surface);
+    background: var(--v2n-hover);
   }
 
   &[aria-current='page'] {
@@ -184,8 +386,9 @@ ds-toaster {
 
 .v2n-main {
   flex: 1;
+  min-width: 0;
   width: 100%;
-  max-width: 980px;
+  max-width: 1040px;
   margin: 0 auto;
   padding: 1rem 0.9rem 5.5rem;
 }
@@ -194,21 +397,23 @@ ds-toaster {
   background: var(--v2n-card);
   border: 1px solid var(--v2n-border);
   border-radius: 0.75rem;
-  padding: 1.05rem 1.15rem;
+  padding: 1.05rem 1.2rem;
   margin-bottom: 1rem;
-  box-shadow: 0 1px 2px rgb(15 23 42 / 4%);
+  box-shadow: var(--v2n-shadow);
 }
 
 .v2n-h2 {
   margin: 0;
   font-size: 1.05rem;
   line-height: 1.3;
+  color: var(--v2n-text);
 }
 
 .v2n-h3 {
   margin: 0;
   font-size: 0.96rem;
   line-height: 1.3;
+  color: var(--v2n-text);
 }
 
 .v2n-dictaphone-hero {
@@ -243,7 +448,7 @@ ds-toaster {
   background: var(--v2n-accent);
   color: #ffffff;
   font-size: 1.75rem;
-  box-shadow: 0 10px 25px rgb(37 99 235 / 28%);
+  box-shadow: 0 10px 25px rgb(59 130 246 / 32%);
   cursor: pointer;
   transition: transform 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 
@@ -257,7 +462,7 @@ ds-toaster {
 
   &--recording {
     background: var(--v2n-danger);
-    box-shadow: 0 0 0 8px rgb(220 38 38 / 16%), 0 10px 25px rgb(220 38 38 / 35%);
+    box-shadow: 0 0 0 8px rgb(239 68 68 / 20%), 0 10px 25px rgb(239 68 68 / 38%);
   }
 }
 
@@ -266,7 +471,7 @@ ds-toaster {
   max-width: 300px;
   height: 0.5rem;
   border-radius: 999px;
-  background: #fee2e2;
+  background: rgb(239 68 68 / 20%);
   overflow: hidden;
 }
 
@@ -274,7 +479,7 @@ ds-toaster {
   height: 100%;
   width: 8%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #f97316, #dc2626);
+  background: linear-gradient(90deg, #f97316, #ef4444);
   transition: width 70ms linear;
 }
 
@@ -338,11 +543,11 @@ ds-toaster {
 }
 
 .v2n-chip {
-  padding: 0.35rem 0.65rem;
+  padding: 0.35rem 0.68rem;
   border: 1px solid var(--v2n-border);
   border-radius: 999px;
-  background: var(--v2n-surface);
-  color: inherit;
+  background: var(--v2n-subsurface);
+  color: var(--v2n-text);
   font: inherit;
   font-size: 0.82rem;
   cursor: pointer;
@@ -364,7 +569,7 @@ ds-toaster {
   padding: 0.65rem 0.8rem;
   border-left: 3px solid var(--v2n-accent);
   border-radius: 0 0.5rem 0.5rem 0;
-  background: var(--v2n-surface);
+  background: var(--v2n-subsurface);
 
   p {
     margin: 0.25rem 0 0;
@@ -414,8 +619,8 @@ ds-toaster {
   gap: 0.7rem;
   padding: 0.9rem;
   border: 1px solid var(--v2n-border);
-  border-radius: 0.55rem;
-  background: var(--v2n-surface);
+  border-radius: 0.6rem;
+  background: var(--v2n-subsurface);
 }
 
 .v2n-audio-banner {
@@ -423,7 +628,7 @@ ds-toaster {
   flex-direction: column;
   gap: 0.65rem;
   padding: 0.85rem 0.95rem;
-  border: 1px solid #bfdbfe;
+  border: 1px solid var(--v2n-accent-border);
   border-radius: 0.6rem;
   background: var(--v2n-accent-soft);
 }
@@ -466,13 +671,13 @@ ds-toaster {
   border: 0;
   border-radius: 0.45rem;
   background: transparent;
-  color: inherit;
+  color: var(--v2n-text);
   font: inherit;
   text-align: left;
   cursor: pointer;
 
   &:hover {
-    background: var(--v2n-surface);
+    background: var(--v2n-hover);
   }
 }
 
@@ -491,6 +696,7 @@ ds-toaster {
   h2,
   h3 {
     margin: 0.8rem 0 0.4rem;
+    color: var(--v2n-text);
   }
 
   p {
@@ -500,7 +706,7 @@ ds-toaster {
   blockquote {
     margin: 0.5rem 0;
     padding-left: 0.75rem;
-    border-left: 3px solid var(--v2n-border);
+    border-left: 3px solid var(--v2n-border-strong);
     color: var(--v2n-muted);
   }
 }
@@ -514,8 +720,9 @@ ds-toaster {
   overflow-x: auto;
   padding: 0.75rem;
   border-radius: 0.5rem;
-  background: #0f172a;
-  color: #e2e8f0;
+  background: var(--v2n-code-bg);
+  color: var(--v2n-code-fg);
+  border: 1px solid var(--v2n-border);
   font-size: 0.82rem;
 }
 
@@ -545,6 +752,7 @@ ds-toaster {
 .v2n-workspace {
   display: flex;
   flex: 1;
+  min-height: 0;
 }
 
 .v2n-bottom-tabs {
@@ -581,8 +789,9 @@ ds-toaster {
 
 @media (min-width: 960px) {
   .v2n-bottom-tabs,
-  .v2n-mobile-only {
-    display: none;
+  .v2n-mobile-only,
+  ds-sidebar {
+    display: none !important;
   }
 
   .v2n-desktop-only {
@@ -598,6 +807,16 @@ ds-toaster {
     padding: 0.9rem 0.75rem;
     background: var(--v2n-card);
     border-right: 1px solid var(--v2n-border);
+    transition: width 0.18s ease, padding 0.18s ease, opacity 0.15s ease;
+    overflow: hidden;
+  }
+
+  .v2n-shell--rail-collapsed .v2n-desktop-rail {
+    width: 0;
+    padding: 0;
+    border-right-width: 0;
+    opacity: 0;
+    pointer-events: none;
   }
 
   .v2n-main {
@@ -630,7 +849,7 @@ ds-toaster {
   padding: 0.75rem 0.85rem;
   border: 1px solid var(--v2n-border);
   border-radius: 0.6rem;
-  background: var(--v2n-surface);
+  background: var(--v2n-subsurface);
 
   strong {
     font-size: 1.25rem;
@@ -645,7 +864,7 @@ ds-toaster {
   padding: 0.7rem 0.8rem;
   border: 1px solid var(--v2n-border);
   border-radius: 0.55rem;
-  background: var(--v2n-surface);
+  background: var(--v2n-subsurface);
 }
 
 .v2n-usage-row__head,
@@ -685,8 +904,8 @@ ds-toaster {
   padding: 0.9rem;
   border: 1px solid var(--v2n-border);
   border-radius: 0.6rem;
-  background: var(--v2n-surface);
-  color: inherit;
+  background: var(--v2n-subsurface);
+  color: var(--v2n-text);
   font: inherit;
   text-align: left;
   cursor: pointer;
@@ -700,7 +919,7 @@ ds-toaster {
   &--active {
     border-color: var(--v2n-accent);
     background: var(--v2n-accent-soft);
-    box-shadow: 0 0 0 2px rgb(37 99 235 / 15%);
+    box-shadow: 0 0 0 2px rgb(59 130 246 / 22%);
   }
 
   &:disabled {
@@ -740,8 +959,8 @@ ds-toaster {
 .v2n-details {
   padding: 0.65rem 0.85rem;
   border: 1px solid var(--v2n-border);
-  border-radius: 0.5rem;
-  background: var(--v2n-surface);
+  border-radius: 0.55rem;
+  background: var(--v2n-subsurface);
 
   summary {
     cursor: pointer;
@@ -758,7 +977,8 @@ ds-toaster {
   align-items: center;
   justify-content: center;
   padding: 1rem;
-  background: rgb(15 23 42 / 48%);
+  background: rgb(2 6 23 / 68%);
+  backdrop-filter: blur(3px);
 
   &[hidden] {
     display: none;
@@ -775,7 +995,7 @@ ds-toaster {
   border-radius: 0.8rem;
   background: var(--v2n-card);
   border: 1px solid var(--v2n-border);
-  box-shadow: 0 20px 50px rgb(15 23 42 / 25%);
+  box-shadow: 0 20px 50px rgb(0 0 0 / 45%);
 }
 
 .v2n-confirm-actions {

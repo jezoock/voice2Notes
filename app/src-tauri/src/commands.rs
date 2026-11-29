@@ -5,7 +5,9 @@ use voice2notes_git_vault::{
     GitCommitSummary, NoteDocument, NoteFrontmatter, NoteSource, SearchHit, SearchQuery,
     VaultEntry, VaultEntryKind,
 };
-use voice2notes_llm_client::{InstanceDiagnostic, RouterAvailability};
+use voice2notes_llm_client::{
+    ExternalLlmSource, InstanceDiagnostic, NamedInstanceDiagnostic, RouterAvailability,
+};
 use voice2notes_note_organizer::{
     apply_proposal, parse_voice_utterance, preview_proposal, ApplyProposalReport,
     ClassificationProposal, DictationSession, NoteOrganizerAgent, OrganizeOutcome, ProposalPreview,
@@ -27,6 +29,7 @@ pub struct AppStatus {
 pub struct LlmProbeReport {
     pub primary: InstanceDiagnostic,
     pub backup: Option<InstanceDiagnostic>,
+    pub externals: Vec<NamedInstanceDiagnostic>,
     pub availability: RouterAvailability,
 }
 
@@ -108,9 +111,11 @@ pub async fn probe_llm_instances(state: State<'_, AppState>) -> Result<LlmProbeR
         Some(b) => Some(router.probe_instance(b).await),
         None => None,
     };
+    let externals = router.probe_external_sources().await;
+    let any_external_ready = externals.iter().any(|e| e.diagnostic.competent_ready);
     let availability = if primary.competent_ready {
         RouterAvailability::PrimaryLocalReady
-    } else if backup.as_ref().is_some_and(|b| b.competent_ready) {
+    } else if backup.as_ref().is_some_and(|b| b.competent_ready) || any_external_ready {
         RouterAvailability::BackupServerActive
     } else {
         RouterAvailability::OfflineOrExhausted
@@ -118,8 +123,20 @@ pub async fn probe_llm_instances(state: State<'_, AppState>) -> Result<LlmProbeR
     Ok(LlmProbeReport {
         primary,
         backup,
+        externals,
         availability,
     })
+}
+
+#[tauri::command]
+pub async fn probe_single_llm_source(
+    state: State<'_, AppState>,
+    source: ExternalLlmSource,
+) -> Result<InstanceDiagnostic, String> {
+    let router = state.build_router()?;
+    let mut cfg = source.to_instance_config();
+    cfg.enabled = true;
+    Ok(router.probe_instance(&cfg).await)
 }
 
 #[tauri::command]
@@ -581,7 +598,47 @@ pub async fn assistant_ask(
     let router = state.build_router()?;
     let assistant =
         voice2notes_workflow_engine::VoiceAssistant::new(&vault, &router, cfg.agent.model);
-    assistant.ask(&question).await.map_err(|e| e.to_string())
+    match assistant.ask(&question).await {
+        Ok(reply) => Ok(reply),
+        Err(err) => {
+            // Repli hors-ligne : recherche plein texte locale dans le dépôt Git Markdown
+            let hits = vault
+                .search(&SearchQuery {
+                    text: Some(question.clone()),
+                    theme: None,
+                    tag: None,
+                    limit: 5,
+                })
+                .unwrap_or_default();
+            let referenced_paths: Vec<String> =
+                hits.iter().map(|h| h.relative_path.clone()).collect();
+            let answer_text = if hits.is_empty() {
+                format!(
+                    "Mode hors-ligne (FreeLLMAPI non joignable : {err}).\n\
+                     Aucune note locale ne correspond à « {question} ». \
+                     Configure une source FreeLLMAPI ou externe dans Paramètres pour activer les réponses IA."
+                )
+            } else {
+                let lines: Vec<String> = hits
+                    .iter()
+                    .map(|h| format!("• {} ({}) : {}", h.title, h.relative_path, h.snippet))
+                    .collect();
+                format!(
+                    "Mode hors-ligne (FreeLLMAPI non joignable) — {} note(s) locale(s) trouvée(s) :\n{}",
+                    hits.len(),
+                    lines.join("\n")
+                )
+            };
+            Ok(voice2notes_workflow_engine::AssistantReply {
+                spoken_summary: format!("{} note(s) trouvée(s) localement.", hits.len()),
+                answer_text,
+                source_endpoint: None,
+                routed_via: Some("recherche-locale".to_string()),
+                referenced_paths,
+                triggered_workflow_id: None,
+            })
+        }
+    }
 }
 
 #[tauri::command]

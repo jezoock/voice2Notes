@@ -67,16 +67,16 @@ export function renderProposalsView(state: ProposalsViewState): string {
   if (state.bundles.length === 0) {
     return `
       <section class="v2n-card v2n-stack">
-        <ds-alert type="info" heading="Aucune proposition en attente">
-          Termine une dictée vocale ou retraite les brouillons de <code>_inbox/</code> pour voir ici
-          ce que FreeLLMAPI a retenu et le classement proposé avant écriture Git.
-        </ds-alert>
-        <div>
+        <div class="v2n-list-header">
+          <h2 class="v2n-h2">Propositions IA en attente</h2>
           <button id="v2n-refresh-proposals" type="button" class="v2n-icon-btn">
             <ds-icon type="arrows-cw"></ds-icon>
             <span>Actualiser</span>
           </button>
         </div>
+        <ds-alert type="info" heading="Aucune proposition en attente">
+          Enregistre une note vocale et choisis « 3. Classement auto (Agent IA) », ou retraite les brouillons de <code>_inbox/</code> pour voir ici les propositions de classement avant écriture Git.
+        </ds-alert>
       </section>
     `;
   }

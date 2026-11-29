@@ -1,6 +1,7 @@
 import type {
   AppConfig,
   BackupTargetConfig,
+  ExternalLlmSource,
   InstanceDiagnostic,
   LlmProbeReport,
   LlmUsageSummary,
@@ -9,11 +10,73 @@ import type {
 } from '../types';
 import { escapeHtml } from '../utils/html';
 
+export interface ExternalSourcePreset {
+  key: string;
+  label: string;
+  name: string;
+  base_url: string;
+  model_override: string;
+}
+
+export const EXTERNAL_SOURCE_PRESETS: ExternalSourcePreset[] = [
+  {
+    key: 'freellmapi',
+    label: '+ FreeLLMAPI distant',
+    name: 'FreeLLMAPI Serveur',
+    base_url: 'https://freellm.mon-serveur.ts.net/v1',
+    model_override: 'auto:smart',
+  },
+  {
+    key: 'groq',
+    label: '+ Groq',
+    name: 'Groq',
+    base_url: 'https://api.groq.com/openai/v1',
+    model_override: 'llama-3.3-70b-versatile',
+  },
+  {
+    key: 'openrouter',
+    label: '+ OpenRouter',
+    name: 'OpenRouter',
+    base_url: 'https://openrouter.ai/api/v1',
+    model_override: 'openrouter/free',
+  },
+  {
+    key: 'gemini',
+    label: '+ Google Gemini',
+    name: 'Google Gemini',
+    base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model_override: 'gemini-2.5-flash',
+  },
+  {
+    key: 'mistral',
+    label: '+ Mistral',
+    name: 'Mistral',
+    base_url: 'https://api.mistral.ai/v1',
+    model_override: 'mistral-small-latest',
+  },
+  {
+    key: 'ollama',
+    label: '+ Ollama local',
+    name: 'Ollama Local',
+    base_url: 'http://127.0.0.1:11434/v1',
+    model_override: 'llama3.2',
+  },
+  {
+    key: 'custom',
+    label: '+ Personnalisée',
+    name: 'Source OpenAI externe',
+    base_url: 'https://',
+    model_override: '',
+  },
+];
+
 export interface SettingsViewState {
   config: AppConfig | null;
   configError: string | null;
   llmUsage: LlmUsageSummary | null;
   probeReport: LlmProbeReport | null;
+  singleProbes: Record<string, InstanceDiagnostic>;
+  probingSourceId: string | null;
   probing: boolean;
   saving: boolean;
   syncing: boolean;
@@ -23,8 +86,13 @@ export interface SettingsViewState {
 
 export interface SettingsHandlers {
   onSave: (config: AppConfig) => void;
+  onDraftChange: (config: AppConfig) => void;
   onReloadConfig: () => void;
-  onProbe: () => void;
+  onProbe: (draft: AppConfig) => void;
+  onProbeSingleSource: (source: ExternalLlmSource, draft: AppConfig) => void;
+  onAddExternalSource: (preset: ExternalSourcePreset, draft: AppConfig) => void;
+  onRemoveExternalSource: (id: string, draft: AppConfig) => void;
+  onMoveExternalSource: (id: string, delta: -1 | 1, draft: AppConfig) => void;
   onRefreshUsage: () => void;
   onResetUsage: () => void;
   onSyncNow: () => void;
@@ -36,10 +104,10 @@ export interface SettingsHandlers {
 function renderDiagnostic(label: string, diag: InstanceDiagnostic): string {
   const alertType = diag.competent_ready ? 'success' : diag.reachable ? 'warning' : 'error';
   const details = diag.competent_ready
-    ? `${diag.competent_ready_models.length} modèle(s) compétent(s) prêt(s) : ${diag.competent_ready_models.slice(0, 4).join(', ')}`
+    ? `OK — ${diag.competent_ready_models.length} modèle(s) prêt(s) : ${diag.competent_ready_models.slice(0, 4).join(', ')}`
     : diag.error
-      ? diag.error
-      : `Joignable (${diag.total_ready_models} modèle(s) ready), mais aucun modèle compétent disponible → failover actif.`;
+      ? `Échec : ${diag.error}`
+      : `Joignable (${diag.total_ready_models} modèle(s)), mais aucun modèle ne correspond aux motifs compétents configurés.`;
   return `<ds-alert type="${alertType}" heading="${escapeHtml(label)}">${escapeHtml(details)}</ds-alert>`;
 }
 
@@ -73,7 +141,7 @@ function renderUsageRow(item: ModelUsageStats, maxTokens: number, maxRequests: n
         : 0;
   const endpointBadge =
     item.endpoint === 'backup_server'
-      ? '<ds-badge type="warning">Backup</ds-badge>'
+      ? '<ds-badge type="warning">Externe / Backup</ds-badge>'
       : '<ds-badge type="success">Local</ds-badge>';
 
   return `
@@ -125,7 +193,7 @@ function renderLlmUsageSection(state: SettingsViewState): string {
         <div>
           <h2 class="v2n-h2">Consommation des LLM</h2>
           <p class="v2n-muted">
-            Suivi cumulé par modèle et par instance (Local vs Serveur backup).
+            Suivi cumulé par modèle et par source (Local vs Externe/Backup).
           </p>
         </div>
         <div class="v2n-actions-row">
@@ -151,7 +219,7 @@ function renderLlmUsageSection(state: SettingsViewState): string {
           <small class="v2n-muted">${formatNumber(usage.total_prompt_tokens)} in / ${formatNumber(usage.total_completion_tokens)} out</small>
         </div>
         <div class="v2n-kpi-tile">
-          <span class="v2n-muted">Bascules Backup</span>
+          <span class="v2n-muted">Bascules secours</span>
           <strong>${formatNumber(usage.total_failovers)}</strong>
         </div>
         <div class="v2n-kpi-tile">
@@ -169,13 +237,103 @@ function renderLlmUsageSection(state: SettingsViewState): string {
   `;
 }
 
+function renderExternalSourceCard(
+  src: ExternalLlmSource,
+  index: number,
+  total: number,
+  diag: InstanceDiagnostic | undefined,
+  probingThis: boolean,
+): string {
+  return `
+    <div class="v2n-subform v2n-ext-source" data-ext-source-id="${escapeHtml(src.id)}">
+      <div class="v2n-list-header">
+        <div class="v2n-actions-row">
+          <ds-badge type="info">#${index + 1}</ds-badge>
+          <label class="v2n-checkbox-row">
+            <input type="checkbox" data-ext-field="enabled" ${src.enabled ? 'checked' : ''} />
+            <strong>${escapeHtml(src.name || 'Source externe')}</strong>
+          </label>
+        </div>
+        <div class="v2n-actions-row">
+          <button
+            type="button"
+            class="v2n-icon-btn"
+            data-ext-probe="${escapeHtml(src.id)}"
+            ${probingThis ? 'disabled' : ''}
+            title="Tester cette source"
+          >
+            <ds-icon type="arrows-cw"></ds-icon>
+            <span>${probingThis ? 'Test…' : 'Tester'}</span>
+          </button>
+          <button
+            type="button"
+            class="v2n-icon-btn"
+            data-ext-move="${escapeHtml(src.id)}"
+            data-ext-dir="-1"
+            ${index === 0 ? 'disabled' : ''}
+            aria-label="Monter la priorité"
+            title="Monter la priorité"
+          >
+            <ds-icon type="up"></ds-icon>
+          </button>
+          <button
+            type="button"
+            class="v2n-icon-btn"
+            data-ext-move="${escapeHtml(src.id)}"
+            data-ext-dir="1"
+            ${index === total - 1 ? 'disabled' : ''}
+            aria-label="Descendre la priorité"
+            title="Descendre la priorité"
+          >
+            <ds-icon type="down"></ds-icon>
+          </button>
+          <button
+            type="button"
+            class="v2n-icon-btn v2n-icon-btn--danger"
+            data-ext-remove="${escapeHtml(src.id)}"
+            aria-label="Supprimer cette source"
+            title="Supprimer"
+          >
+            <ds-icon type="trash"></ds-icon>
+          </button>
+        </div>
+      </div>
+
+      <div class="v2n-grid-2">
+        <ds-field label="Nom de la source">
+          <input type="text" data-ext-field="name" value="${escapeHtml(src.name)}" placeholder="Ex : Groq / FreeLLMAPI maison" required />
+        </ds-field>
+        <ds-field label="URL API (/v1)">
+          <input type="url" data-ext-field="base_url" value="${escapeHtml(src.base_url)}" placeholder="https://api.groq.com/openai/v1" required />
+        </ds-field>
+      </div>
+
+      <div class="v2n-grid-2">
+        <ds-field label="Clé API">
+          <input type="password" data-ext-field="api_key" value="${escapeHtml(src.api_key)}" autocomplete="off" placeholder="sk-... / gsk_..." />
+        </ds-field>
+        <ds-field label="Modèle forcé (optionnel, ex: llama-3.3-70b-versatile)">
+          <input type="text" data-ext-field="model_override" value="${escapeHtml(src.model_override ?? '')}" placeholder="Vide = stratégie globale (auto:smart)" />
+        </ds-field>
+      </div>
+
+      <div class="v2n-grid-2">
+        <ds-field label="Timeout (ms)">
+          <input type="number" min="1000" max="60000" step="500" data-ext-field="timeout_ms" value="${src.timeout_ms || 8000}" />
+        </ds-field>
+      </div>
+
+      ${diag ? renderDiagnostic(`Diagnostic — ${src.name || src.base_url}`, diag) : ''}
+    </div>
+  `;
+}
+
 export function renderSettingsView(state: SettingsViewState): string {
   const usageBlock = renderLlmUsageSection(state);
 
   if (!state.config) {
     return `
       <div class="v2n-stack">
-        ${usageBlock}
         <section class="v2n-card v2n-stack">
           <h2 class="v2n-h2">Configuration de l'application</h2>
           ${
@@ -190,6 +348,7 @@ export function renderSettingsView(state: SettingsViewState): string {
             </button>
           </div>
         </section>
+        ${usageBlock}
       </div>
     `;
   }
@@ -201,6 +360,7 @@ export function renderSettingsView(state: SettingsViewState): string {
     enabled: false,
     timeout_ms: 6000,
   };
+  const externalSources = cfg.llm.external_sources ?? [];
   const gitRemote = cfg.sync.git_remote ?? {
     remote_url: '',
     branch: 'main',
@@ -212,99 +372,22 @@ export function renderSettingsView(state: SettingsViewState): string {
 
   return `
     <div class="v2n-stack">
-      ${usageBlock}
-
       <form id="v2n-settings-form" class="v2n-stack">
         <section class="v2n-card v2n-stack">
-          <h2 class="v2n-h2">${state.isDesktop ? 'FreeLLMAPI — Instance Primaire (Locale sur ce PC)' : 'FreeLLMAPI — Instance Primaire (Locale)'}</h2>
-          <p class="v2n-muted">
-            Optionnel : l'application fonctionne entièrement hors-ligne sans FreeLLMAPI (enregistrement audio, notes Markdown, historique Git).
-          </p>
-          <label class="v2n-checkbox-row">
-            <input type="checkbox" name="primary_enabled" ${cfg.llm.primary_local.enabled ? 'checked' : ''} />
-            <span>Activer l'instance locale</span>
-          </label>
-          <ds-field label="URL locale (/v1)">
-            <input name="primary_url" type="url" value="${escapeHtml(cfg.llm.primary_local.base_url)}" required />
-          </ds-field>
-          <ds-field label="Clé API unifiée (locale)">
-            <input name="primary_key" type="password" value="${escapeHtml(cfg.llm.primary_local.api_key)}" autocomplete="off" />
-          </ds-field>
-          <div class="v2n-grid-2">
-            <ds-field label="Stratégie / profil modèle">
-              <input name="agent_model" type="text" value="${escapeHtml(cfg.agent.model)}" />
-            </ds-field>
-            <ds-field label="Cooldown failover (secondes)">
-              <input name="cooldown_secs" type="number" min="5" max="3600" value="${cfg.llm.primary_cooldown_secs}" />
-            </ds-field>
-          </div>
-          <ds-field label="Modèles compétents attendus (fragments séparés par virgule)">
-            <input
-              name="competent_patterns"
-              type="text"
-              value="${escapeHtml(cfg.llm.competency.preferred_model_patterns.join(', '))}"
-              placeholder="gemini, llama-3.3-70b, qwen"
-            />
-          </ds-field>
-
-          <hr class="v2n-divider" />
-
-          <h2 class="v2n-h2">FreeLLMAPI — Instance Backup (Serveur distant)</h2>
-          <label class="v2n-checkbox-row">
-            <input type="checkbox" name="backup_enabled" ${backup.enabled ? 'checked' : ''} />
-            <span>Basculer automatiquement si les tokens des modèles compétents locaux sont épuisés</span>
-          </label>
-          <ds-field label="URL serveur backup (HTTPS / Tailscale)">
-            <input
-              name="backup_url"
-              type="url"
-              value="${escapeHtml(backup.base_url)}"
-              placeholder="https://freellm.mon-serveur.ts.net/v1"
-            />
-          </ds-field>
-          <ds-field label="Clé API unifiée (backup)">
-            <input name="backup_key" type="password" value="${escapeHtml(backup.api_key)}" autocomplete="off" />
-          </ds-field>
-
-          <div class="v2n-actions-row">
-            <button id="v2n-probe-llm" type="button" class="v2n-icon-btn" ${state.probing ? 'disabled' : ''}>
-              <ds-icon type="arrows-cw"></ds-icon>
-              <span>${state.probing ? 'Test en cours…' : 'Tester Primaire & Backup'}</span>
-            </button>
+          <div class="v2n-list-header">
+            <div>
+              <h2 class="v2n-h2">Dépôt Git de stockage (Local &amp; Remote)</h2>
+              <p class="v2n-muted">
+                Toutes tes notes Markdown et tes enregistrements sont versionnés en Git dans le dossier ci-dessous et synchronisables avec ton dépôt distant (GitHub, GitLab, Gitea…).
+              </p>
+            </div>
+            <ds-badge type="${gitRemote.remote_url ? 'success' : 'neutral'}">
+              ${gitRemote.remote_url ? 'Remote configuré' : 'Local uniquement'}
+            </ds-badge>
           </div>
 
-          ${
-            state.probeReport
-              ? `
-                <div class="v2n-stack">
-                  ${renderDiagnostic('Instance Primaire (Local)', state.probeReport.primary)}
-                  ${
-                    state.probeReport.backup
-                      ? renderDiagnostic('Instance Backup (Serveur)', state.probeReport.backup)
-                      : '<ds-alert type="info" heading="Instance Backup non configurée">Ajoute une URL de serveur backup pour activer la bascule automatique.</ds-alert>'
-                  }
-                </div>
-              `
-              : ''
-          }
-        </section>
-
-        <section class="v2n-card v2n-stack">
-          <h2 class="v2n-h2">Commandes vocales &amp; langue Whisper</h2>
-          <div class="v2n-grid-2">
-            <ds-field label="Mot de réveil">
-              <input name="wake_word" type="text" value="${escapeHtml(cfg.voice.wake_word)}" required />
-            </ds-field>
-            <ds-field label="Langue (fr, en…)">
-              <input name="language" type="text" value="${escapeHtml(cfg.voice.language)}" required />
-            </ds-field>
-          </div>
-        </section>
-
-        <section class="v2n-card v2n-stack">
-          <h2 class="v2n-h2">Dépôt Git Markdown &amp; Synchronisation</h2>
           <div class="v2n-path-row">
-            <ds-field label="Chemin local du vault">
+            <ds-field label="Dossier local du dépôt Git (vault)">
               <input id="v2n-vault-path-input" name="vault_path" type="text" value="${escapeHtml(cfg.vault_path)}" required />
             </ds-field>
             ${
@@ -324,15 +407,8 @@ export function renderSettingsView(state: SettingsViewState): string {
                 : ''
             }
           </div>
-          <div class="v2n-grid-2">
-            <ds-field label="Auteur Git (nom)">
-              <input name="git_name" type="text" value="${escapeHtml(cfg.git_author.name)}" required />
-            </ds-field>
-            <ds-field label="Auteur Git (email)">
-              <input name="git_email" type="email" value="${escapeHtml(cfg.git_author.email)}" required />
-            </ds-field>
-          </div>
-          <ds-field label="URL Git Remote (fonctionnement par défaut)">
+
+          <ds-field label="URL du dépôt Git distant (HTTPS ou SSH)">
             <input
               name="git_remote_url"
               type="text"
@@ -340,12 +416,27 @@ export function renderSettingsView(state: SettingsViewState): string {
               placeholder="https://github.com/utilisateur/mes-notes.git"
             />
           </ds-field>
+
           <div class="v2n-grid-2">
             <ds-field label="Branche distante">
-              <input name="git_remote_branch" type="text" value="${escapeHtml(gitRemote.branch)}" />
+              <input name="git_remote_branch" type="text" value="${escapeHtml(gitRemote.branch)}" placeholder="main" />
             </ds-field>
-            <ds-field label="Token Git HTTPS (optionnel)">
-              <input name="git_remote_token" type="password" value="${escapeHtml(gitRemote.auth_token ?? '')}" autocomplete="off" />
+            <ds-field label="Token d'accès HTTPS (PAT GitHub / GitLab)">
+              <input name="git_remote_token" type="password" value="${escapeHtml(gitRemote.auth_token ?? '')}" autocomplete="off" placeholder="ghp_... (optionnel si dépôt public ou SSH)" />
+            </ds-field>
+          </div>
+
+          <label class="v2n-checkbox-row">
+            <input type="checkbox" name="git_auto_push" ${gitRemote.auto_push ? 'checked' : ''} />
+            <span>Pousser automatiquement vers le dépôt distant lors des synchronisations</span>
+          </label>
+
+          <div class="v2n-grid-2">
+            <ds-field label="Auteur Git (nom)">
+              <input name="git_name" type="text" value="${escapeHtml(cfg.git_author.name)}" required />
+            </ds-field>
+            <ds-field label="Auteur Git (email)">
+              <input name="git_email" type="email" value="${escapeHtml(cfg.git_author.email)}" required />
             </ds-field>
           </div>
 
@@ -396,7 +487,7 @@ export function renderSettingsView(state: SettingsViewState): string {
           <div class="v2n-actions-row">
             <button id="v2n-sync-now" type="button" class="v2n-icon-btn" ${state.syncing ? 'disabled' : ''}>
               <ds-icon type="upload-cloud"></ds-icon>
-              <span>${state.syncing ? 'Synchronisation…' : 'Synchroniser maintenant'}</span>
+              <span>${state.syncing ? 'Synchronisation…' : 'Synchroniser le dépôt maintenant'}</span>
             </button>
           </div>
 
@@ -419,6 +510,156 @@ export function renderSettingsView(state: SettingsViewState): string {
               `
               : ''
           }
+        </section>
+
+        <section class="v2n-card v2n-stack">
+          <div class="v2n-list-header">
+            <div>
+              <h2 class="v2n-h2">FreeLLMAPI — Instance Locale (ce PC)</h2>
+              <p class="v2n-muted">
+                Routeur local compatible OpenAI : installe l'app FreeLLMAPI Desktop Windows (port <code>31415</code>) ou Docker (port <code>3001</code>), ou désactive-le pour n'utiliser que des sources externes ci-dessous.
+              </p>
+            </div>
+          </div>
+
+          <div class="v2n-actions-row">
+            <label class="v2n-checkbox-row">
+              <input type="checkbox" name="primary_enabled" ${cfg.llm.primary_local.enabled ? 'checked' : ''} />
+              <span>Activer l'instance locale</span>
+            </label>
+            <button type="button" class="v2n-chip" data-fill-local-url="http://127.0.0.1:31415/v1">
+              Port Desktop Windows (31415)
+            </button>
+            <button type="button" class="v2n-chip" data-fill-local-url="http://127.0.0.1:3001/v1">
+              Port Docker (3001)
+            </button>
+          </div>
+
+          <div class="v2n-grid-2">
+            <ds-field label="URL locale (/v1)">
+              <input id="v2n-primary-url-input" name="primary_url" type="url" value="${escapeHtml(cfg.llm.primary_local.base_url)}" required />
+            </ds-field>
+            <ds-field label="Clé API unifiée (locale)">
+              <input name="primary_key" type="password" value="${escapeHtml(cfg.llm.primary_local.api_key)}" autocomplete="off" placeholder="Clé affichée dans le tray FreeLLMAPI" />
+            </ds-field>
+          </div>
+
+          <div class="v2n-grid-2">
+            <ds-field label="Stratégie / modèle par défaut">
+              <input name="agent_model" type="text" value="${escapeHtml(cfg.agent.model)}" />
+            </ds-field>
+            <ds-field label="Cooldown failover (secondes)">
+              <input name="cooldown_secs" type="number" min="5" max="3600" value="${cfg.llm.primary_cooldown_secs}" />
+            </ds-field>
+          </div>
+
+          <ds-field label="Modèles compétents attendus (optionnel, séparés par virgule)">
+            <input
+              name="competent_patterns"
+              type="text"
+              value="${escapeHtml(cfg.llm.competency.preferred_model_patterns.join(', '))}"
+              placeholder="Vide = tout modèle prêt convient (ex: gemini, llama-3.3-70b, qwen)"
+            />
+          </ds-field>
+
+          <hr class="v2n-divider" />
+
+          <div class="v2n-list-header">
+            <div>
+              <h2 class="v2n-h2">Sources FreeLLMAPI &amp; Fournisseurs Externes (${externalSources.length})</h2>
+              <p class="v2n-muted">
+                Chaque source externe est testée et interrogée dans l'ordre de priorité si l'instance locale est absente ou saturée (HTTP 429). Tu peux connecter un FreeLLMAPI distant ou directement Groq, OpenRouter, Gemini, Mistral, Ollama…
+              </p>
+            </div>
+          </div>
+
+          <div class="v2n-chip-row" aria-label="Ajouter une source externe">
+            ${EXTERNAL_SOURCE_PRESETS.map(
+              (p) => `
+                <button type="button" class="v2n-chip" data-add-preset="${escapeHtml(p.key)}">
+                  ${escapeHtml(p.label)}
+                </button>
+              `,
+            ).join('')}
+          </div>
+
+          ${
+            externalSources.length > 0
+              ? `
+                <div class="v2n-stack">
+                  ${externalSources
+                    .map((src, idx) => {
+                      const diag =
+                        state.singleProbes[src.id] ??
+                        state.probeReport?.externals.find((e) => e.id === src.id)?.diagnostic;
+                      return renderExternalSourceCard(
+                        src,
+                        idx,
+                        externalSources.length,
+                        diag,
+                        state.probingSourceId === src.id,
+                      );
+                    })
+                    .join('')}
+                </div>
+              `
+              : '<p class="v2n-muted">Aucune source externe configurée. Clique sur un des boutons ci-dessus pour ajouter un FreeLLMAPI distant ou un fournisseur direct (Groq, OpenRouter, Gemini, Mistral…).</p>'
+          }
+
+          <details class="v2n-details">
+            <summary>Serveur Backup dédié (compatibilité avancée)</summary>
+            <div class="v2n-stack" style="margin-top:0.65rem">
+              <label class="v2n-checkbox-row">
+                <input type="checkbox" name="backup_enabled" ${backup.enabled ? 'checked' : ''} />
+                <span>Activer le serveur backup dédié</span>
+              </label>
+              <div class="v2n-grid-2">
+                <ds-field label="URL serveur backup (HTTPS / Tailscale)">
+                  <input name="backup_url" type="url" value="${escapeHtml(backup.base_url)}" placeholder="https://freellm.mon-serveur.ts.net/v1" />
+                </ds-field>
+                <ds-field label="Clé API backup">
+                  <input name="backup_key" type="password" value="${escapeHtml(backup.api_key)}" autocomplete="off" />
+                </ds-field>
+              </div>
+            </div>
+          </details>
+
+          <div class="v2n-actions-row">
+            <button id="v2n-probe-llm" type="button" class="v2n-icon-btn v2n-icon-btn--primary" ${state.probing ? 'disabled' : ''}>
+              <ds-icon type="arrows-cw"></ds-icon>
+              <span>${state.probing ? 'Test de toutes les sources…' : 'Tester toutes les sources LLM'}</span>
+            </button>
+          </div>
+
+          ${
+            state.probeReport
+              ? `
+                <div class="v2n-stack">
+                  ${renderDiagnostic('Instance Locale', state.probeReport.primary)}
+                  ${
+                    state.probeReport.backup
+                      ? renderDiagnostic('Serveur Backup', state.probeReport.backup)
+                      : ''
+                  }
+                  ${state.probeReport.externals
+                    .map((ext) => renderDiagnostic(`Externe : ${ext.name}`, ext.diagnostic))
+                    .join('')}
+                </div>
+              `
+              : ''
+          }
+        </section>
+
+        <section class="v2n-card v2n-stack">
+          <h2 class="v2n-h2">Commandes vocales &amp; langue Whisper</h2>
+          <div class="v2n-grid-2">
+            <ds-field label="Mot de réveil">
+              <input name="wake_word" type="text" value="${escapeHtml(cfg.voice.wake_word)}" required />
+            </ds-field>
+            <ds-field label="Langue (fr, en…)">
+              <input name="language" type="text" value="${escapeHtml(cfg.voice.language)}" required />
+            </ds-field>
+          </div>
         </section>
 
         ${
@@ -459,12 +700,150 @@ export function renderSettingsView(state: SettingsViewState): string {
         <div class="v2n-actions-row">
           <button type="submit" class="v2n-icon-btn v2n-icon-btn--primary" ${state.saving ? 'disabled' : ''}>
             <ds-icon type="ok"></ds-icon>
-            <span>${state.saving ? 'Enregistrement…' : 'Enregistrer les paramètres'}</span>
+            <span>${state.saving ? 'Enregistrement…' : 'Enregistrer tous les paramètres'}</span>
           </button>
         </div>
       </form>
+
+      ${usageBlock}
     </div>
   `;
+}
+
+function collectConfigFromForm(
+  form: HTMLFormElement,
+  baseConfig: AppConfig,
+  isDesktop: boolean,
+): AppConfig {
+  const val = (name: string): string =>
+    form.querySelector<HTMLInputElement>(`[name="${name}"]`)?.value.trim() ?? '';
+  const isChecked = (name: string): boolean => {
+    const el = form.querySelector<HTMLInputElement>(`[name="${name}"]`);
+    return Boolean(el?.checked);
+  };
+
+  const patterns = val('competent_patterns')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const backupUrl = val('backup_url');
+  const backupEnabled = isChecked('backup_enabled');
+  const remoteUrl = val('git_remote_url');
+  const remoteToken = val('git_remote_token');
+
+  const externalSources: ExternalLlmSource[] = [];
+  form.querySelectorAll<HTMLElement>('[data-ext-source-id]').forEach((card) => {
+    const id = card.dataset.extSourceId || `ext-${Date.now()}`;
+    const name =
+      card.querySelector<HTMLInputElement>('[data-ext-field="name"]')?.value.trim() ?? '';
+    const base_url =
+      card.querySelector<HTMLInputElement>('[data-ext-field="base_url"]')?.value.trim() ?? '';
+    const api_key =
+      card.querySelector<HTMLInputElement>('[data-ext-field="api_key"]')?.value.trim() ?? '';
+    const modelRaw =
+      card.querySelector<HTMLInputElement>('[data-ext-field="model_override"]')?.value.trim() ?? '';
+    const enabled = Boolean(
+      card.querySelector<HTMLInputElement>('[data-ext-field="enabled"]')?.checked,
+    );
+    const timeoutVal = Number(
+      card.querySelector<HTMLInputElement>('[data-ext-field="timeout_ms"]')?.value ?? '8000',
+    );
+    externalSources.push({
+      id,
+      name: name || 'Source externe',
+      base_url,
+      api_key,
+      model_override: modelRaw || null,
+      enabled,
+      timeout_ms: Math.max(1000, Number.isFinite(timeoutVal) ? timeoutVal : 8000),
+    });
+  });
+
+  const backupTargets: BackupTargetConfig[] = [];
+  const ftpEndpoint = val('ftp_endpoint');
+  const ftpEnabled = isChecked('ftp_enabled');
+  if (ftpEndpoint || ftpEnabled) {
+    backupTargets.push({
+      kind: 'ftp_backup',
+      endpoint: ftpEndpoint,
+      remote_dir: val('ftp_dir') || '/voice2notes',
+      enabled: ftpEnabled,
+      username: val('ftp_user') || null,
+      secret: val('ftp_pass') || null,
+    });
+  }
+
+  const gdriveFolder = val('gdrive_folder');
+  const gdriveEnabled = isChecked('gdrive_enabled');
+  if (gdriveFolder || gdriveEnabled) {
+    backupTargets.push({
+      kind: 'google_drive_backup',
+      endpoint: gdriveFolder,
+      remote_dir: '',
+      enabled: gdriveEnabled,
+      username: null,
+      secret: val('gdrive_token') || null,
+    });
+  }
+
+  return {
+    ...structuredClone(baseConfig),
+    vault_path: val('vault_path') || baseConfig.vault_path,
+    git_author: {
+      name: val('git_name') || 'voice2Notes',
+      email: val('git_email') || 'voice2notes@local',
+    },
+    voice: {
+      wake_word: val('wake_word') || 'Application',
+      language: val('language') || 'fr',
+    },
+    agent: {
+      ...baseConfig.agent,
+      model: val('agent_model') || 'auto:smart',
+    },
+    llm: {
+      primary_local: {
+        ...baseConfig.llm.primary_local,
+        enabled: isChecked('primary_enabled'),
+        base_url: val('primary_url') || 'http://127.0.0.1:3001/v1',
+        api_key: val('primary_key'),
+      },
+      backup_server:
+        backupUrl || backupEnabled
+          ? {
+              base_url: backupUrl,
+              api_key: val('backup_key'),
+              enabled: backupEnabled,
+              timeout_ms: baseConfig.llm.backup_server?.timeout_ms ?? 6000,
+            }
+          : null,
+      external_sources: externalSources,
+      competency: {
+        default_model: val('agent_model') || 'auto:smart',
+        preferred_model_patterns: patterns,
+        min_ready_models: baseConfig.llm.competency.min_ready_models,
+      },
+      primary_cooldown_secs: Math.max(5, Number(val('cooldown_secs')) || 60),
+    },
+    sync: {
+      ...baseConfig.sync,
+      git_remote: remoteUrl
+        ? {
+            remote_url: remoteUrl,
+            branch: val('git_remote_branch') || 'main',
+            auto_push: isChecked('git_auto_push'),
+            auth_token: remoteToken || null,
+          }
+        : null,
+      backup_targets: backupTargets,
+    },
+    desktop: {
+      minimize_to_tray: isDesktop
+        ? isChecked('minimize_to_tray')
+        : (baseConfig.desktop?.minimize_to_tray ?? true),
+    },
+  };
 }
 
 export function bindSettingsEvents(
@@ -472,6 +851,10 @@ export function bindSettingsEvents(
   state: SettingsViewState,
   handlers: SettingsHandlers,
 ): void {
+  const form = container.querySelector<HTMLFormElement>('#v2n-settings-form');
+  const readDraft = (): AppConfig | null =>
+    form && state.config ? collectConfigFromForm(form, state.config, state.isDesktop) : state.config;
+
   container.querySelector<HTMLButtonElement>('#v2n-reload-config')?.addEventListener('click', () => {
     handlers.onReloadConfig();
   });
@@ -484,8 +867,57 @@ export function bindSettingsEvents(
     handlers.onResetUsage();
   });
 
+  container.querySelectorAll<HTMLButtonElement>('[data-fill-local-url]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const url = btn.dataset.fillLocalUrl;
+      const input = container.querySelector<HTMLInputElement>('#v2n-primary-url-input');
+      if (url && input) {
+        input.value = url;
+        const draft = readDraft();
+        if (draft) handlers.onDraftChange(draft);
+      }
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-add-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const preset = EXTERNAL_SOURCE_PRESETS.find((p) => p.key === btn.dataset.addPreset);
+      const draft = readDraft();
+      if (preset && draft) {
+        handlers.onAddExternalSource(preset, draft);
+      }
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-ext-remove]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.extRemove;
+      const draft = readDraft();
+      if (id && draft) handlers.onRemoveExternalSource(id, draft);
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-ext-move]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.extMove;
+      const dir = btn.dataset.extDir === '-1' ? -1 : 1;
+      const draft = readDraft();
+      if (id && draft) handlers.onMoveExternalSource(id, dir, draft);
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>('[data-ext-probe]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.extProbe;
+      const draft = readDraft();
+      const source = draft?.llm.external_sources?.find((s) => s.id === id);
+      if (source && draft) handlers.onProbeSingleSource(source, draft);
+    });
+  });
+
   container.querySelector<HTMLButtonElement>('#v2n-probe-llm')?.addEventListener('click', () => {
-    handlers.onProbe();
+    const draft = readDraft();
+    if (draft) handlers.onProbe(draft);
   });
 
   container.querySelector<HTMLButtonElement>('#v2n-sync-now')?.addEventListener('click', () => {
@@ -507,111 +939,9 @@ export function bindSettingsEvents(
     });
   });
 
-  container.querySelector<HTMLFormElement>('#v2n-settings-form')?.addEventListener('submit', (ev) => {
+  form?.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    if (!state.config) return;
-    const form = ev.currentTarget as HTMLFormElement;
-    const val = (name: string): string =>
-      form.querySelector<HTMLInputElement>(`[name="${name}"]`)?.value.trim() ?? '';
-    const isChecked = (name: string): boolean => {
-      const el = form.querySelector<HTMLInputElement>(`[name="${name}"]`);
-      return Boolean(el?.checked);
-    };
-
-    const patterns = val('competent_patterns')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    const backupUrl = val('backup_url');
-    const backupEnabled = isChecked('backup_enabled');
-    const remoteUrl = val('git_remote_url');
-    const remoteToken = val('git_remote_token');
-
-    const backupTargets: BackupTargetConfig[] = [];
-    const ftpEndpoint = val('ftp_endpoint');
-    const ftpEnabled = isChecked('ftp_enabled');
-    if (ftpEndpoint || ftpEnabled) {
-      backupTargets.push({
-        kind: 'ftp_backup',
-        endpoint: ftpEndpoint,
-        remote_dir: val('ftp_dir') || '/voice2notes',
-        enabled: ftpEnabled,
-        username: val('ftp_user') || null,
-        secret: val('ftp_pass') || null,
-      });
-    }
-
-    const gdriveFolder = val('gdrive_folder');
-    const gdriveEnabled = isChecked('gdrive_enabled');
-    if (gdriveFolder || gdriveEnabled) {
-      backupTargets.push({
-        kind: 'google_drive_backup',
-        endpoint: gdriveFolder,
-        remote_dir: '',
-        enabled: gdriveEnabled,
-        username: null,
-        secret: val('gdrive_token') || null,
-      });
-    }
-
-    const updated: AppConfig = {
-      ...structuredClone(state.config),
-      vault_path: val('vault_path') || state.config.vault_path,
-      git_author: {
-        name: val('git_name') || 'voice2Notes',
-        email: val('git_email') || 'voice2notes@local',
-      },
-      voice: {
-        wake_word: val('wake_word') || 'Application',
-        language: val('language') || 'fr',
-      },
-      agent: {
-        ...state.config.agent,
-        model: val('agent_model') || 'auto:smart',
-      },
-      llm: {
-        primary_local: {
-          ...state.config.llm.primary_local,
-          enabled: isChecked('primary_enabled'),
-          base_url: val('primary_url') || 'http://127.0.0.1:3001/v1',
-          api_key: val('primary_key'),
-        },
-        backup_server:
-          backupUrl || backupEnabled
-            ? {
-                base_url: backupUrl,
-                api_key: val('backup_key'),
-                enabled: backupEnabled,
-                timeout_ms: state.config.llm.backup_server?.timeout_ms ?? 6000,
-              }
-            : null,
-        competency: {
-          default_model: val('agent_model') || 'auto:smart',
-          preferred_model_patterns: patterns,
-          min_ready_models: state.config.llm.competency.min_ready_models,
-        },
-        primary_cooldown_secs: Math.max(5, Number(val('cooldown_secs')) || 60),
-      },
-      sync: {
-        ...state.config.sync,
-        git_remote: remoteUrl
-          ? {
-              remote_url: remoteUrl,
-              branch: val('git_remote_branch') || 'main',
-              auto_push: state.config.sync.git_remote?.auto_push ?? false,
-              auth_token: remoteToken || null,
-            }
-          : null,
-        backup_targets: backupTargets,
-      },
-      desktop: {
-        minimize_to_tray: state.isDesktop
-          ? isChecked('minimize_to_tray')
-          : (state.config.desktop?.minimize_to_tray ?? true),
-      },
-    };
-
-    handlers.onSave(updated);
+    const updated = readDraft();
+    if (updated) handlers.onSave(updated);
   });
 }

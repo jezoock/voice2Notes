@@ -23,9 +23,20 @@ export interface CompetencyPolicy {
   min_ready_models: number;
 }
 
+export interface ExternalLlmSource {
+  id: string;
+  name: string;
+  base_url: string;
+  api_key: string;
+  model_override?: string | null;
+  enabled: boolean;
+  timeout_ms: number;
+}
+
 export interface FailoverRouterConfig {
   primary_local: FreeLlmInstanceConfig;
   backup_server: FreeLlmInstanceConfig | null;
+  external_sources?: ExternalLlmSource[];
   competency: CompetencyPolicy;
   primary_cooldown_secs: number;
 }
@@ -103,9 +114,17 @@ export interface InstanceDiagnostic {
   error: string | null;
 }
 
+export interface NamedInstanceDiagnostic {
+  id: string;
+  name: string;
+  base_url: string;
+  diagnostic: InstanceDiagnostic;
+}
+
 export interface LlmProbeReport {
   primary: InstanceDiagnostic;
   backup: InstanceDiagnostic | null;
+  externals: NamedInstanceDiagnostic[];
   availability: RouterAvailability;
 }
 

@@ -1,7 +1,6 @@
 import 'dot-stash/dist/css/default.css';
 import './styles/main.scss';
 import type {} from 'dot-stash';
-import { defineCustomElements } from 'dot-stash/loader';
 import { listen } from '@tauri-apps/api/event';
 import {
   approveProposal,
@@ -18,6 +17,7 @@ import {
   pickVaultFolder,
   previewEditedProposal,
   probeLlmInstances,
+  probeSingleLlmSource,
   processCapturedRecordingWithAi,
   processInboxDrafts,
   rejectProposal,
@@ -71,7 +71,9 @@ import type {
   ClassificationProposal,
   ConflictDetail,
   DictationSession,
+  ExternalLlmSource,
   GitCommitSummary,
+  InstanceDiagnostic,
   LlmProbeReport,
   LlmUsageSummary,
   MultiSyncReport,
@@ -102,12 +104,6 @@ import {
 } from './views/explorer';
 import { bindProposalsEvents, renderProposalsView } from './views/proposals';
 import { bindSettingsEvents, renderSettingsView } from './views/settings';
-
-try {
-  defineCustomElements();
-} catch (err) {
-  console.error('Erreur chargement composants dot-stash :', err);
-}
 
 function showFatalError(title: string, detail: unknown): void {
   const root = document.querySelector<HTMLDivElement>('#app');
@@ -191,6 +187,8 @@ interface GlobalState {
   lastRunReport: WorkflowRunReport | null;
   creatingWorkflow: boolean;
   probeReport: LlmProbeReport | null;
+  singleProbes: Record<string, InstanceDiagnostic>;
+  probingSourceId: string | null;
   probing: boolean;
   savingSettings: boolean;
   syncing: boolean;
@@ -243,6 +241,8 @@ const state: GlobalState = {
   lastRunReport: null,
   creatingWorkflow: false,
   probeReport: null,
+  singleProbes: {},
+  probingSourceId: null,
   probing: false,
   savingSettings: false,
   syncing: false,
@@ -257,6 +257,17 @@ let stoppingRecording = false;
 let shellMounted = false;
 let lastRenderedView: ViewId = 'dictaphone';
 let activeConfirmResolve: ((confirmed: boolean) => void) | null = null;
+let railCollapsed = false;
+let activeTheme: 'dark' | 'light' = 'dark';
+
+try {
+  railCollapsed = localStorage.getItem('v2n-rail-collapsed') === '1';
+  const savedTheme = localStorage.getItem('v2n-theme');
+  activeTheme = savedTheme === 'light' ? 'light' : 'dark';
+} catch {
+  // Ignore storage restrictions
+}
+document.documentElement.setAttribute('data-theme', activeTheme);
 
 function isDesktopPlatform(): boolean {
   if (state.status?.platform) {
@@ -1168,6 +1179,8 @@ function renderActiveViewMarkup(): string {
         configError: state.configError,
         llmUsage: state.llmUsage,
         probeReport: state.probeReport,
+        singleProbes: state.singleProbes,
+        probingSourceId: state.probingSourceId,
         probing: state.probing,
         saving: state.savingSettings,
         syncing: state.syncing,
@@ -1680,6 +1693,8 @@ function bindActiveViewEvents(mainEl: HTMLElement): void {
           configError: state.configError,
           llmUsage: state.llmUsage,
           probeReport: state.probeReport,
+          singleProbes: state.singleProbes,
+          probingSourceId: state.probingSourceId,
           probing: state.probing,
           saving: state.savingSettings,
           syncing: state.syncing,
@@ -1688,6 +1703,75 @@ function bindActiveViewEvents(mainEl: HTMLElement): void {
         },
         {
           onReloadConfig: () => void loadSettingsData(),
+          onDraftChange: (draft) => {
+            state.config = draft;
+          },
+          onAddExternalSource: (preset, draft) => {
+            const list = [...(draft.llm.external_sources ?? [])];
+            const created: ExternalLlmSource = {
+              id: `ext-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              name: preset.name,
+              base_url: preset.base_url,
+              api_key: '',
+              model_override: preset.model_override || null,
+              enabled: true,
+              timeout_ms: 8000,
+            };
+            list.push(created);
+            draft.llm.external_sources = list;
+            state.config = draft;
+            render();
+            showToast(`Source « ${preset.name} » ajoutée — renseigne sa clé API puis enregistre`);
+          },
+          onRemoveExternalSource: (id, draft) => {
+            const target = (draft.llm.external_sources ?? []).find((s) => s.id === id);
+            void confirmAction({
+              title: `Supprimer la source « ${target?.name ?? 'externe'} » ?`,
+              message: 'Cette source sera retirée de la chaîne de secours FreeLLMAPI.',
+              confirmLabel: 'Supprimer',
+              danger: true,
+            }).then((confirmed) => {
+              if (!confirmed) return;
+              draft.llm.external_sources = (draft.llm.external_sources ?? []).filter(
+                (s) => s.id !== id,
+              );
+              delete state.singleProbes[id];
+              state.config = draft;
+              render();
+              showToast('Source externe supprimée (pense à enregistrer)');
+            });
+          },
+          onMoveExternalSource: (id, delta, draft) => {
+            const list = [...(draft.llm.external_sources ?? [])];
+            const idx = list.findIndex((s) => s.id === id);
+            const nextIdx = idx + delta;
+            if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return;
+            const [item] = list.splice(idx, 1);
+            list.splice(nextIdx, 0, item);
+            draft.llm.external_sources = list;
+            state.config = draft;
+            render();
+          },
+          onProbeSingleSource: (source, draft) => {
+            state.config = draft;
+            state.probingSourceId = source.id;
+            render();
+            void probeSingleLlmSource(source)
+              .then((diag) => {
+                state.singleProbes[source.id] = diag;
+                showToast(
+                  diag.competent_ready
+                    ? `✓ ${source.name} : connecté (${diag.competent_ready_models.length} modèle(s) prêt(s))`
+                    : `✗ ${source.name} : ${diag.error ?? 'aucun modèle prêt'}`,
+                  diag.competent_ready ? 'success' : 'error',
+                );
+              })
+              .catch((err) => showToast(`Erreur test ${source.name} : ${String(err)}`, 'error'))
+              .finally(() => {
+                state.probingSourceId = null;
+                render();
+              });
+          },
           onRefreshUsage: () =>
             void refreshLlmUsage().then(() => {
               render();
@@ -1710,17 +1794,32 @@ function bindActiveViewEvents(mainEl: HTMLElement): void {
                 .catch((err) => showToast(`Erreur réinitialisation : ${String(err)}`, 'error'));
             });
           },
-          onProbe: () => {
+          onProbe: (draft) => {
+            state.config = draft;
             state.probing = true;
             render();
-            void probeLlmInstances()
-              .then(async (report) => {
+            void saveConfig(draft)
+              .then(async (saved) => {
+                state.config = saved;
+                const report = await probeLlmInstances();
                 state.probeReport = report;
+                for (const ext of report.externals) {
+                  state.singleProbes[ext.id] = ext.diagnostic;
+                }
                 await refreshStatus();
                 await refreshLlmUsage();
-                showToast('Test FreeLLMAPI terminé');
+                const okCount =
+                  (report.primary.competent_ready ? 1 : 0) +
+                  (report.backup?.competent_ready ? 1 : 0) +
+                  report.externals.filter((e) => e.diagnostic.competent_ready).length;
+                showToast(
+                  okCount > 0
+                    ? `✓ ${okCount} source(s) LLM prête(s) — voir le détail ci-dessous`
+                    : '✗ Aucune source LLM joignable — voir les diagnostics ci-dessous',
+                  okCount > 0 ? 'success' : 'warning',
+                );
               })
-              .catch((err) => showToast(`Erreur test : ${String(err)}`, 'error'))
+              .catch((err) => showToast(`Erreur test LLM : ${String(err)}`, 'error'))
               .finally(() => {
                 state.probing = false;
                 render();
@@ -1786,14 +1885,30 @@ function mountShell(): void {
   if (!root || shellMounted) return;
 
   root.innerHTML = `
-    <div class="v2n-shell">
+    <div id="v2n-shell" class="v2n-shell ${railCollapsed ? 'v2n-shell--rail-collapsed' : ''}">
       <header class="v2n-topbar">
         <ds-title-bar>
-          <button id="v2n-menu-btn" slot="before" type="button" class="v2n-icon-btn v2n-mobile-only" aria-label="Ouvrir le menu">
-            <ds-icon type="menu"></ds-icon>
-          </button>
+          <div slot="before" class="v2n-topbar__left">
+            <button id="v2n-menu-btn" type="button" class="v2n-icon-btn v2n-mobile-only" aria-label="Ouvrir le menu">
+              <ds-icon type="menu"></ds-icon>
+            </button>
+            <button
+              id="v2n-rail-toggle"
+              type="button"
+              class="v2n-icon-btn v2n-desktop-only"
+              aria-label="Afficher ou masquer le menu latéral"
+              aria-expanded="${!railCollapsed}"
+              title="Afficher / masquer le menu de gauche"
+            >
+              <ds-icon type="menu"></ds-icon>
+            </button>
+          </div>
           <strong class="v2n-brand">voice2Notes</strong>
           <div slot="after" class="v2n-topbar__actions">
+            <button id="v2n-theme-toggle" type="button" class="v2n-icon-btn" title="Basculer thème sombre / clair">
+              <ds-icon type="${activeTheme === 'dark' ? 'star' : 'eye'}"></ds-icon>
+              <span id="v2n-theme-label" class="v2n-desktop-only">${activeTheme === 'dark' ? 'Clair' : 'Sombre'}</span>
+            </button>
             <button id="v2n-quick-sync" type="button" class="v2n-icon-btn" aria-label="Synchroniser le dépôt Git">
               <ds-icon type="arrows-cw"></ds-icon>
               <span id="v2n-quick-sync-label" class="v2n-desktop-only">Sync</span>
@@ -1858,6 +1973,32 @@ function mountShell(): void {
   const sidebar = document.querySelector<HTMLDsSidebarElement>('#v2n-sidebar');
   document.querySelector<HTMLButtonElement>('#v2n-menu-btn')?.addEventListener('click', () => {
     void sidebar?.toggle();
+  });
+
+  document.querySelector<HTMLButtonElement>('#v2n-rail-toggle')?.addEventListener('click', () => {
+    railCollapsed = !railCollapsed;
+    try {
+      localStorage.setItem('v2n-rail-collapsed', railCollapsed ? '1' : '0');
+    } catch {
+      // Ignore
+    }
+    const shell = document.querySelector<HTMLElement>('#v2n-shell');
+    shell?.classList.toggle('v2n-shell--rail-collapsed', railCollapsed);
+    document
+      .querySelector<HTMLButtonElement>('#v2n-rail-toggle')
+      ?.setAttribute('aria-expanded', String(!railCollapsed));
+  });
+
+  document.querySelector<HTMLButtonElement>('#v2n-theme-toggle')?.addEventListener('click', () => {
+    activeTheme = activeTheme === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', activeTheme);
+    try {
+      localStorage.setItem('v2n-theme', activeTheme);
+    } catch {
+      // Ignore
+    }
+    const lbl = document.querySelector<HTMLElement>('#v2n-theme-label');
+    if (lbl) lbl.textContent = activeTheme === 'dark' ? 'Clair' : 'Sombre';
   });
 
   document.querySelector<HTMLButtonElement>('#v2n-quick-sync')?.addEventListener('click', () => {

@@ -9,8 +9,10 @@ import type {
   ConflictDetail,
   ConflictResolution,
   DictationSession,
+  ExternalLlmSource,
   FinishSessionResponse,
   GitCommitSummary,
+  InstanceDiagnostic,
   LlmProbeReport,
   LlmUsageSummary,
   MultiSyncReport,
@@ -178,7 +180,34 @@ export async function probeLlmInstances(): Promise<LlmProbeReport> {
           error: null,
         }
       : null,
+    externals: (demoConfig.llm.external_sources ?? []).map((ext) => ({
+      id: ext.id,
+      name: ext.name,
+      base_url: ext.base_url,
+      diagnostic: {
+        reachable: ext.enabled,
+        competent_ready: ext.enabled,
+        total_ready_models: ext.enabled ? 2 : 0,
+        competent_ready_models: ext.enabled ? [ext.model_override || 'auto:smart'] : [],
+        error: ext.enabled ? null : 'source désactivée',
+      },
+    })),
     availability: 'primary_local_ready',
+  };
+}
+
+export async function probeSingleLlmSource(
+  source: ExternalLlmSource,
+): Promise<InstanceDiagnostic> {
+  if (isTauriRuntime()) {
+    return invoke<InstanceDiagnostic>('probe_single_llm_source', { source });
+  }
+  return {
+    reachable: Boolean(source.base_url.trim()),
+    competent_ready: Boolean(source.base_url.trim()),
+    total_ready_models: source.base_url.trim() ? 3 : 0,
+    competent_ready_models: source.base_url.trim() ? [source.model_override || 'auto:smart'] : [],
+    error: source.base_url.trim() ? null : 'URL vide',
   };
 }
 

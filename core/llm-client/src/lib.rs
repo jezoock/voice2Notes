@@ -9,8 +9,8 @@ pub mod types;
 pub mod usage;
 
 pub use config::{
-    CompetencyPolicy, EndpointSource, FailoverRouterConfig, FreeLlmInstanceConfig,
-    InstanceDiagnostic, RouterAvailability,
+    CompetencyPolicy, EndpointSource, ExternalLlmSource, FailoverRouterConfig,
+    FreeLlmInstanceConfig, InstanceDiagnostic, NamedInstanceDiagnostic, RouterAvailability,
 };
 pub use router::{
     filter_competent_ready_models, has_competent_ready_models, should_failover_http, FreeLlmRouter,
