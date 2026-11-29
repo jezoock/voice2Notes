@@ -34,6 +34,13 @@ function copyDotStashRuntime(): Plugin {
 export default defineConfig({
   clearScreen: false,
   plugins: [copyDotStashRuntime()],
+  css: {
+    preprocessorOptions: {
+      scss: {
+        loadPaths: [path.resolve(appDir, 'node_modules')],
+      },
+    },
+  },
   server: {
     port: 1420,
     strictPort: true,
