@@ -38,3 +38,11 @@ pub(crate) async fn open_shortcut_settings<R: Runtime>(
 ) -> Result<AckResponse> {
     app.voice().open_shortcut_settings(payload)
 }
+
+#[command]
+pub(crate) async fn speak_text<R: Runtime>(
+    app: AppHandle<R>,
+    payload: crate::models::SpeakTextRequest,
+) -> Result<AckResponse> {
+    app.voice().speak_text(payload)
+}

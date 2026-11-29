@@ -17,7 +17,8 @@ pub use router::{
 };
 pub use types::{
     AudioTranscriptionRequest, AudioTranscriptionResponse, CatalogModelEntry, ChatCompletionChoice,
-    ChatCompletionRequest, ChatCompletionResponse, ChatMessage, ModelExecutionStatus,
-    ModelListResponse, ResponseFormat, RoutedCompletion, TokenUsage, ToolCall, ToolCallFunction,
-    ToolChoice, ToolDefinition, ToolFunctionDefinition,
+    ChatCompletionRequest, ChatCompletionResponse, ChatMessage, EmbeddingsRequest,
+    EmbeddingsResponse, ModelExecutionStatus, ModelListResponse, ResponseFormat, RoutedCompletion,
+    TextToSpeechRequest, TextToSpeechResponse, TokenUsage, ToolCall, ToolCallFunction, ToolChoice,
+    ToolDefinition, ToolFunctionDefinition,
 };

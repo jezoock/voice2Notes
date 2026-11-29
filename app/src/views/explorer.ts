@@ -1,7 +1,14 @@
-import type { GitCommitSummary, NoteDocument, SearchHit, VaultEntry } from '../types';
+import type {
+  ConflictDetail,
+  ConflictResolution,
+  GitCommitSummary,
+  NoteDocument,
+  SearchHit,
+  VaultEntry,
+} from '../types';
 import { escapeHtml, renderMarkdownPreview } from '../utils/html';
 
-export type EditorTab = 'edit' | 'preview' | 'history';
+export type EditorTab = 'edit' | 'split' | 'preview' | 'history';
 
 export interface ExplorerViewState {
   currentDir: string | null;
@@ -14,6 +21,10 @@ export interface ExplorerViewState {
   selectedDiff: { oid: string; patch: string } | null;
   creatingKind: 'dir' | 'note' | null;
   movingEntry: VaultEntry | null;
+  conflicts: ConflictDetail[];
+  activeConflict: ConflictDetail | null;
+  aiMergedDraft: string | null;
+  mergingConflict: boolean;
 }
 
 export interface ExplorerHandlers {
@@ -31,6 +42,9 @@ export interface ExplorerHandlers {
   onStartMove: (entry: VaultEntry | null) => void;
   onConfirmMove: (fromRel: string, toRel: string) => void;
   onDeleteEntry: (entry: VaultEntry) => void;
+  onSelectConflict: (conflict: ConflictDetail | null) => void;
+  onAiMergeConflict: (conflictCopyPath: string) => void;
+  onResolveConflict: (conflictCopyPath: string, resolution: ConflictResolution) => void;
 }
 
 function renderBreadcrumb(currentDir: string | null): string {
@@ -52,11 +66,72 @@ function renderBreadcrumb(currentDir: string | null): string {
   `;
 }
 
+function renderConflictResolver(state: ExplorerViewState): string {
+  const conflict = state.activeConflict!;
+  return `
+    <section class="v2n-card v2n-stack">
+      <div class="v2n-editor-topbar">
+        <button id="v2n-close-conflict" type="button" class="v2n-icon-btn">
+          <ds-icon type="left"></ds-icon>
+          <span>Retour</span>
+        </button>
+        <strong>Résolution de conflit : <code>${escapeHtml(conflict.relative_path)}</code></strong>
+      </div>
+
+      <div class="v2n-split-pane">
+        <div class="v2n-subform">
+          <strong>Version locale (cet appareil)</strong>
+          <pre class="v2n-md-code"><code>${escapeHtml(conflict.local_content)}</code></pre>
+        </div>
+        <div class="v2n-subform">
+          <strong>Version distante (${escapeHtml(conflict.conflict_copy_path)})</strong>
+          <pre class="v2n-md-code"><code>${escapeHtml(conflict.remote_content)}</code></pre>
+        </div>
+      </div>
+
+      <div class="v2n-actions-row">
+        <button id="v2n-conflict-keep-local" type="button" class="v2n-icon-btn">
+          <span>Garder local</span>
+        </button>
+        <button id="v2n-conflict-keep-remote" type="button" class="v2n-icon-btn">
+          <span>Garder distant</span>
+        </button>
+        <button id="v2n-conflict-ai-merge" type="button" class="v2n-icon-btn v2n-icon-btn--primary" ${state.mergingConflict ? 'disabled' : ''}>
+          <ds-icon type="arrows-cw"></ds-icon>
+          <span>${state.mergingConflict ? 'Fusion IA…' : 'Fusionner avec FreeLLMAPI'}</span>
+        </button>
+      </div>
+
+      ${
+        state.aiMergedDraft !== null
+          ? `
+            <form id="v2n-conflict-merge-form" class="v2n-stack">
+              <ds-field label="Proposition de fusion (éditable avant validation)">
+                <textarea name="merged_markdown" rows="10">${escapeHtml(state.aiMergedDraft)}</textarea>
+              </ds-field>
+              <div class="v2n-actions-row">
+                <button type="submit" class="v2n-icon-btn v2n-icon-btn--primary">
+                  <ds-icon type="ok"></ds-icon>
+                  <span>Appliquer la fusion & committer</span>
+                </button>
+              </div>
+            </form>
+          `
+          : ''
+      }
+    </section>
+  `;
+}
+
 function renderNoteEditor(state: ExplorerViewState): string {
   const note = state.openNote!;
-  const title = note.frontmatter?.title ?? note.relative_path.split('/').pop()?.replace(/\.md$/, '') ?? 'Note';
+  const title =
+    note.frontmatter?.title ??
+    note.relative_path.split('/').pop()?.replace(/\.md$/, '') ??
+    'Note';
   const theme = note.frontmatter?.theme ?? '';
   const tags = note.frontmatter?.tags.join(', ') ?? '';
+  const isEditOrSplit = state.editorTab === 'edit' || state.editorTab === 'split';
 
   return `
     <section class="v2n-card v2n-stack">
@@ -72,6 +147,9 @@ function renderNoteEditor(state: ExplorerViewState): string {
         <button type="button" role="tab" class="v2n-icon-btn ${state.editorTab === 'edit' ? 'v2n-icon-btn--primary' : ''}" data-editor-tab="edit">
           <ds-icon type="pencil"></ds-icon><span>Éditer</span>
         </button>
+        <button type="button" role="tab" class="v2n-icon-btn v2n-desktop-only ${state.editorTab === 'split' ? 'v2n-icon-btn--primary' : ''}" data-editor-tab="split">
+          <ds-icon type="docs"></ds-icon><span>Split Desktop</span>
+        </button>
         <button type="button" role="tab" class="v2n-icon-btn ${state.editorTab === 'preview' ? 'v2n-icon-btn--primary' : ''}" data-editor-tab="preview">
           <ds-icon type="eye"></ds-icon><span>Aperçu</span>
         </button>
@@ -81,7 +159,7 @@ function renderNoteEditor(state: ExplorerViewState): string {
       </div>
 
       ${
-        state.editorTab === 'edit'
+        isEditOrSplit
           ? `
             <form id="v2n-note-editor-form" class="v2n-stack">
               <div class="v2n-grid-2">
@@ -102,11 +180,19 @@ function renderNoteEditor(state: ExplorerViewState): string {
                 <button type="button" class="v2n-chip" data-md-insert="\n- [ ] ">Tâche</button>
                 <button type="button" class="v2n-chip" data-md-insert="**texte**">Gras</button>
                 <button type="button" class="v2n-chip" data-md-insert="\`code\`">Code</button>
+                <span class="v2n-muted v2n-desktop-only">Raccourci : Ctrl/Cmd+S pour enregistrer</span>
               </div>
 
-              <ds-field label="Contenu Markdown">
-                <textarea id="v2n-note-body" name="body" rows="12">${escapeHtml(note.body)}</textarea>
-              </ds-field>
+              <div class="${state.editorTab === 'split' ? 'v2n-split-pane' : ''}">
+                <ds-field label="Contenu Markdown">
+                  <textarea id="v2n-note-body" name="body" rows="14">${escapeHtml(note.body)}</textarea>
+                </ds-field>
+                ${
+                  state.editorTab === 'split'
+                    ? `<article id="v2n-split-live-preview" class="v2n-md-preview v2n-subform">${renderMarkdownPreview(note.body)}</article>`
+                    : ''
+                }
+              </div>
 
               <div class="v2n-actions-row">
                 <button type="submit" class="v2n-icon-btn v2n-icon-btn--primary">
@@ -158,16 +244,46 @@ function renderNoteEditor(state: ExplorerViewState): string {
 }
 
 export function renderExplorerView(state: ExplorerViewState): string {
+  if (state.activeConflict) {
+    return renderConflictResolver(state);
+  }
   if (state.openNote) {
     return renderNoteEditor(state);
   }
 
   return `
+    ${
+      state.conflicts.length > 0
+        ? `
+          <section class="v2n-card v2n-stack">
+            <ds-alert type="warning" heading="${state.conflicts.length} conflit(s) de synchronisation à résoudre">
+              Des modifications concurrentes entre appareils ont été préservées sans perte de données.
+            </ds-alert>
+            ${state.conflicts
+              .map(
+                (c) => `
+                  <div class="v2n-entry-row">
+                    <div>
+                      <strong>${escapeHtml(c.relative_path)}</strong>
+                      <div class="v2n-muted">Copie distante : ${escapeHtml(c.conflict_copy_path)}</div>
+                    </div>
+                    <button type="button" class="v2n-icon-btn v2n-icon-btn--primary" data-open-conflict="${escapeHtml(c.conflict_copy_path)}">
+                      Résoudre
+                    </button>
+                  </div>
+                `,
+              )
+              .join('')}
+          </section>
+        `
+        : ''
+    }
+
     <section class="v2n-card v2n-stack">
       ${renderBreadcrumb(state.currentDir)}
 
       <form id="v2n-search-form" class="v2n-inline-form">
-        <ds-field label="Rechercher dans le dépôt">
+        <ds-field label="Rechercher dans le dépôt (Ctrl/Cmd+K)">
           <input
             id="v2n-search-input"
             type="search"
@@ -318,6 +434,38 @@ export function bindExplorerEvents(
   state: ExplorerViewState,
   handlers: ExplorerHandlers,
 ): void {
+  if (state.activeConflict) {
+    const conflictPath = state.activeConflict.conflict_copy_path;
+    container
+      .querySelector<HTMLButtonElement>('#v2n-close-conflict')
+      ?.addEventListener('click', () => handlers.onSelectConflict(null));
+    container
+      .querySelector<HTMLButtonElement>('#v2n-conflict-keep-local')
+      ?.addEventListener('click', () =>
+        handlers.onResolveConflict(conflictPath, { strategy: 'keep_local' }),
+      );
+    container
+      .querySelector<HTMLButtonElement>('#v2n-conflict-keep-remote')
+      ?.addEventListener('click', () =>
+        handlers.onResolveConflict(conflictPath, { strategy: 'keep_remote' }),
+      );
+    container
+      .querySelector<HTMLButtonElement>('#v2n-conflict-ai-merge')
+      ?.addEventListener('click', () => handlers.onAiMergeConflict(conflictPath));
+    container
+      .querySelector<HTMLFormElement>('#v2n-conflict-merge-form')
+      ?.addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(ev.currentTarget as HTMLFormElement);
+        const merged = String(fd.get('merged_markdown') ?? '');
+        handlers.onResolveConflict(conflictPath, {
+          strategy: 'replace_with_merged',
+          merged_markdown: merged,
+        });
+      });
+    return;
+  }
+
   if (state.openNote) {
     container
       .querySelector<HTMLButtonElement>('#v2n-close-note')
@@ -331,14 +479,21 @@ export function bindExplorerEvents(
     });
 
     const textarea = container.querySelector<HTMLTextAreaElement>('#v2n-note-body');
+    const livePreview = container.querySelector<HTMLElement>('#v2n-split-live-preview');
+    textarea?.addEventListener('input', () => {
+      if (livePreview) {
+        livePreview.innerHTML = renderMarkdownPreview(textarea.value);
+      }
+    });
+
     container.querySelectorAll<HTMLButtonElement>('[data-md-insert]').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (!textarea) return;
         const snippet = btn.dataset.mdInsert ?? '';
         const start = textarea.selectionStart ?? textarea.value.length;
         const end = textarea.selectionEnd ?? textarea.value.length;
-        textarea.value =
-          textarea.value.slice(0, start) + snippet + textarea.value.slice(end);
+        textarea.value = textarea.value.slice(0, start) + snippet + textarea.value.slice(end);
+        if (livePreview) livePreview.innerHTML = renderMarkdownPreview(textarea.value);
         textarea.focus();
       });
     });
@@ -374,6 +529,13 @@ export function bindExplorerEvents(
     });
     return;
   }
+
+  container.querySelectorAll<HTMLButtonElement>('[data-open-conflict]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const found = state.conflicts.find((c) => c.conflict_copy_path === btn.dataset.openConflict);
+      if (found) handlers.onSelectConflict(found);
+    });
+  });
 
   container.querySelectorAll<HTMLAnchorElement>('[data-nav-dir]').forEach((link) => {
     link.addEventListener('click', (ev) => {

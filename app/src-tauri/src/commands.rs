@@ -433,3 +433,182 @@ pub fn vault_restore_note(
         .restore_note_from_commit(&rel_path, &commit_oid)
         .map_err(|e| e.to_string())
 }
+
+// ============================================================================
+// Lot 1.6 & Phase 3 : Synchronisation multi-backends & Résolution de conflits
+// ============================================================================
+
+#[tauri::command]
+pub async fn sync_now(
+    state: State<'_, AppState>,
+) -> Result<voice2notes_sync_engine::MultiSyncReport, String> {
+    let cfg = state.current_config();
+    let vault = state.open_vault()?;
+    voice2notes_sync_engine::run_configured_sync(vault.root(), &cfg.sync, &cfg.git_author)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn sync_list_conflicts(
+    state: State<'_, AppState>,
+) -> Result<Vec<voice2notes_sync_engine::ConflictDetail>, String> {
+    let vault = state.open_vault()?;
+    voice2notes_sync_engine::list_vault_conflicts(&vault).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn sync_resolve_conflict(
+    state: State<'_, AppState>,
+    conflict_copy_path: String,
+    resolution: voice2notes_sync_engine::ConflictResolution,
+) -> Result<Option<GitCommitSummary>, String> {
+    let vault = state.open_vault()?;
+    voice2notes_sync_engine::resolve_vault_conflict(&vault, &conflict_copy_path, resolution)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn sync_ai_merge_conflict(
+    state: State<'_, AppState>,
+    conflict_copy_path: String,
+) -> Result<String, String> {
+    let vault = state.open_vault()?;
+    let conflicts =
+        voice2notes_sync_engine::list_vault_conflicts(&vault).map_err(|e| e.to_string())?;
+    let detail = conflicts
+        .into_iter()
+        .find(|c| c.conflict_copy_path == conflict_copy_path)
+        .ok_or_else(|| format!("conflit introuvable : {conflict_copy_path}"))?;
+
+    let cfg = state.current_config();
+    let router = state.build_router()?;
+    let req = voice2notes_llm_client::ChatCompletionRequest::new(
+        cfg.agent.model,
+        vec![
+            voice2notes_llm_client::ChatMessage::system(
+                "Fusionne proprement ces deux versions d'une note Markdown sans perdre aucune information utile. Réponds uniquement par le Markdown fusionné final, sans commentaire autour.",
+            ),
+            voice2notes_llm_client::ChatMessage::user(format!(
+                "=== VERSION LOCALE ===\n{}\n\n=== VERSION DISTANTE ===\n{}",
+                detail.local_content, detail.remote_content
+            )),
+        ],
+    )
+    .with_temperature(0.1);
+
+    let resp = router
+        .chat_completions(&req)
+        .await
+        .map_err(|e| e.to_string())?;
+    let merged = resp
+        .response
+        .choices
+        .first()
+        .and_then(|c| c.message.content.clone())
+        .unwrap_or_default();
+    Ok(merged)
+}
+
+// ============================================================================
+// Phase 2 : Moteur Workflows DAG Embarqué, Assistant Vocal & Recherche Sémantique
+// ============================================================================
+
+#[derive(Debug, Serialize)]
+pub struct WorkflowCatalogResponse {
+    pub saved: Vec<voice2notes_workflow_engine::WorkflowDefinition>,
+    pub templates: Vec<voice2notes_workflow_engine::WorkflowDefinition>,
+}
+
+#[tauri::command]
+pub fn workflow_list(state: State<'_, AppState>) -> Result<WorkflowCatalogResponse, String> {
+    let vault = state.open_vault()?;
+    let saved = voice2notes_workflow_engine::list_workflows(&vault).map_err(|e| e.to_string())?;
+    let templates = voice2notes_workflow_engine::builtin_workflow_templates();
+    Ok(WorkflowCatalogResponse { saved, templates })
+}
+
+#[tauri::command]
+pub fn workflow_save(
+    state: State<'_, AppState>,
+    workflow: voice2notes_workflow_engine::WorkflowDefinition,
+) -> Result<String, String> {
+    let vault = state.open_vault()?;
+    voice2notes_workflow_engine::save_workflow(&vault, &workflow).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn workflow_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let vault = state.open_vault()?;
+    voice2notes_workflow_engine::delete_workflow(&vault, &id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn workflow_run(
+    state: State<'_, AppState>,
+    workflow_id: String,
+    input: String,
+) -> Result<voice2notes_workflow_engine::WorkflowRunReport, String> {
+    let vault = state.open_vault()?;
+    let workflows =
+        voice2notes_workflow_engine::list_workflows(&vault).map_err(|e| e.to_string())?;
+    let wf = workflows
+        .into_iter()
+        .find(|w| w.id == workflow_id)
+        .ok_or_else(|| format!("workflow introuvable : {workflow_id}"))?;
+
+    let router = state.build_router()?;
+    let executor = voice2notes_workflow_engine::WorkflowExecutor::new(&vault, &router);
+    executor
+        .run(
+            &wf,
+            &voice2notes_workflow_engine::TriggerContext {
+                input,
+                theme: None,
+                note_path: None,
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn assistant_ask(
+    state: State<'_, AppState>,
+    question: String,
+) -> Result<voice2notes_workflow_engine::AssistantReply, String> {
+    let cfg = state.current_config();
+    let vault = state.open_vault()?;
+    let router = state.build_router()?;
+    let assistant =
+        voice2notes_workflow_engine::VoiceAssistant::new(&vault, &router, cfg.agent.model);
+    assistant.ask(&question).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn semantic_reindex(
+    state: State<'_, AppState>,
+) -> Result<voice2notes_workflow_engine::SemanticIndexReport, String> {
+    let vault = state.open_vault()?;
+    let router = state.build_router()?;
+    let mut index = voice2notes_workflow_engine::SemanticIndex::load_or_new(&vault);
+    index
+        .sync_with_vault(&vault, &router)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn semantic_search(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<voice2notes_workflow_engine::SemanticSearchHit>, String> {
+    let vault = state.open_vault()?;
+    let router = state.build_router()?;
+    let index = voice2notes_workflow_engine::SemanticIndex::load_or_new(&vault);
+    index
+        .search(&router, &query, limit.unwrap_or(8))
+        .await
+        .map_err(|e| e.to_string())
+}

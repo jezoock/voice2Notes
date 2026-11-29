@@ -54,4 +54,11 @@ impl<R: Runtime> Voice<R> {
     ) -> crate::Result<AckResponse> {
         Ok(AckResponse { ok: false })
     }
+
+    pub fn speak_text(
+        &self,
+        _payload: crate::models::SpeakTextRequest,
+    ) -> crate::Result<AckResponse> {
+        Ok(AckResponse { ok: false })
+    }
 }

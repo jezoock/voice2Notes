@@ -96,3 +96,26 @@ export async function subscribeNativeVoiceEvents(handlers: {
   );
   return [l1, l2];
 }
+
+export async function speakText(text: string, language = 'fr'): Promise<void> {
+  const clean = text.trim();
+  if (!clean) return;
+
+  if (isTauriRuntime()) {
+    try {
+      const res = await invoke<{ ok: boolean }>('plugin:voice|speak_text', {
+        payload: { text: clean, language },
+      });
+      if (res.ok) return;
+    } catch {
+      // Fallback Web SpeechSynthesis (Desktop WebView)
+    }
+  }
+
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    const utter = new SpeechSynthesisUtterance(clean);
+    utter.lang = language.toLowerCase().startsWith('en') ? 'en-US' : 'fr-FR';
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utter);
+  }
+}

@@ -48,3 +48,10 @@ pub struct OpenShortcutSettingsRequest {
 pub struct AckResponse {
     pub ok: bool,
 }
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeakTextRequest {
+    pub text: String,
+    pub language: String,
+}

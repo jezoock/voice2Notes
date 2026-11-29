@@ -57,7 +57,7 @@ async fn git_remote_syncs_phone_and_desktop_and_handles_conflict_safely() {
     // 3. Desktop clone/synchronise et récupère la note
     let mut desktop_init = RepositoryInitOptions::new();
     desktop_init.initial_head("main");
-    let desktop_repo = Repository::init_opts(desktop_dir.path(), &mut desktop_init).unwrap();
+    let desktop_repo = Repository::init_opts(desktop_dir.path(), &desktop_init).unwrap();
     drop(desktop_repo);
     let desktop_sync = GitRemoteBackend::new(
         desktop_dir.path(),
@@ -229,8 +229,8 @@ async fn ftp_backup_uploads_and_restores_markdown_without_touching_git() {
 #[tokio::test]
 async fn gdrive_backup_uploads_and_restores_markdown_safely() {
     // Store simulé Google Drive : id -> (name, bytes)
-    let files: Arc<Mutex<HashMap<String, (String, Vec<u8>)>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    type DriveStore = Arc<Mutex<HashMap<String, (String, Vec<u8>)>>>;
+    let files: DriveStore = Arc::new(Mutex::new(HashMap::new()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let files_srv = Arc::clone(&files);

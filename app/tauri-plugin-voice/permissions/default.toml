@@ -6,4 +6,5 @@ permissions = [
   "allow-trigger-haptic",
   "allow-get-recorder-status",
   "allow-open-shortcut-settings",
+  "allow-speak-text",
 ]

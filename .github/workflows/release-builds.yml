@@ -1,0 +1,123 @@
+name: Multi-Platform Release Builds (Android APK & Desktop)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  android-apk:
+    name: Android APK (arm64-v8a)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK r27 & build-tools
+        run: |
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain with aarch64-linux-android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Ensure dot-stash tarball
+        run: |
+          if [ ! -f app/vendor/dot-stash-0.2.0.tgz ]; then
+            mkdir -p app/vendor
+            curl -fsSL -o app/vendor/dot-stash-0.2.0.tgz \
+              https://github.com/jezoock/dot-stash/releases/download/v0.2.0/dot-stash-0.2.0.tgz
+          fi
+
+      - name: Install frontend dependencies
+        working-directory: app
+        run: npm install --no-audit --no-fund
+
+      - name: Initialize Tauri Android project & build arm64 APK
+        working-directory: app
+        run: |
+          npx tauri android init --ci
+          npx tauri android build --apk --target aarch64 --debug
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice2notes-android-arm64-apk
+          path: app/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+
+  desktop-builds:
+    name: Desktop (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-24.04
+            args: ""
+          - platform: windows-latest
+            args: ""
+          - platform: macos-latest
+            args: ""
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Linux Tauri dependencies
+        if: matrix.platform == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Ensure dot-stash tarball
+        shell: bash
+        run: |
+          if [ ! -f app/vendor/dot-stash-0.2.0.tgz ]; then
+            mkdir -p app/vendor
+            curl -fsSL -o app/vendor/dot-stash-0.2.0.tgz \
+              https://github.com/jezoock/dot-stash/releases/download/v0.2.0/dot-stash-0.2.0.tgz
+          fi
+
+      - name: Install frontend dependencies
+        working-directory: app
+        run: npm install --no-audit --no-fund
+
+      - name: Build Tauri Desktop bundle
+        working-directory: app
+        run: npx tauri build ${{ matrix.args }}
+
+      - name: Upload Desktop installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice2notes-desktop-${{ matrix.platform }}
+          path: |
+            app/src-tauri/target/release/bundle/**/*.AppImage
+            app/src-tauri/target/release/bundle/**/*.deb
+            app/src-tauri/target/release/bundle/**/*.msi
+            app/src-tauri/target/release/bundle/**/*.exe
+            app/src-tauri/target/release/bundle/**/*.dmg
+          if-no-files-found: warn

@@ -43,6 +43,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::trigger_haptic,
             commands::get_recorder_status,
             commands::open_shortcut_settings,
+            commands::speak_text,
         ])
         .setup(|app, api| {
             #[cfg(mobile)]

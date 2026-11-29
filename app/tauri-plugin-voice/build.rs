@@ -4,6 +4,7 @@ const COMMANDS: &[&str] = &[
     "trigger_haptic",
     "get_recorder_status",
     "open_shortcut_settings",
+    "speak_text",
 ];
 
 fn main() {

@@ -123,6 +123,30 @@ class VoiceRecorderPlugin(private val activity: Activity) : Plugin(activity), Vo
         }
     }
 
+    @Command
+    fun speakText(invoke: Invoke) {
+        val text = invoke.getArgs().getString("text")?.trim().orEmpty()
+        val lang = invoke.getArgs().getString("language") ?: "fr"
+        if (text.isEmpty()) {
+            invoke.resolve(JSObject().put("ok", false))
+            return
+        }
+        val locale = if (lang.lowercase().startsWith("en")) java.util.Locale.ENGLISH else java.util.Locale.FRENCH
+        var ttsRef: android.speech.tts.TextToSpeech? = null
+        ttsRef = android.speech.tts.TextToSpeech(activity.applicationContext) { status ->
+            if (status == android.speech.tts.TextToSpeech.SUCCESS) {
+                ttsRef?.language = locale
+                ttsRef?.speak(
+                    text,
+                    android.speech.tts.TextToSpeech.QUEUE_FLUSH,
+                    null,
+                    "v2n_tts_${System.currentTimeMillis()}"
+                )
+            }
+        }
+        invoke.resolve(JSObject().put("ok", true))
+    }
+
     override fun onUtterance(text: String, isFinal: Boolean) {
         val payload = JSObject().apply {
             put("text", text)
