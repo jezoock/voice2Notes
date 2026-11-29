@@ -1,42 +1,47 @@
-use serde::Serialize;
-use voice2notes_llm_client::RouterAvailability;
-use voice2notes_note_organizer::{parse_voice_utterance, UtteranceParseResult, VoiceCommandConfig};
+mod commands;
+mod state;
 
-#[derive(Debug, Serialize)]
-pub struct AppStatus {
-    pub version: String,
-    pub platform: String,
-    pub llm_status: RouterAvailability,
-    pub sync_mode: String,
-    pub inbox_count: usize,
-}
-
-#[tauri::command]
-fn get_app_status() -> AppStatus {
-    AppStatus {
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        platform: std::env::consts::OS.to_string(),
-        llm_status: RouterAvailability::PrimaryLocalReady,
-        sync_mode: "git_remote".to_string(),
-        inbox_count: 0,
-    }
-}
-
-#[tauri::command]
-fn parse_voice_utterance_preview(utterance: String, wake_word: String) -> UtteranceParseResult {
-    let config = VoiceCommandConfig {
-        wake_word,
-        ..VoiceCommandConfig::default()
-    };
-    parse_voice_utterance(&utterance, &config)
-}
+use state::AppState;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| format!("impossible de résoudre app_data_dir : {e}"))?;
+            let app_state = AppState::load_or_init(&data_dir)?;
+            app.manage(app_state);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
-            get_app_status,
-            parse_voice_utterance_preview
+            commands::get_app_status,
+            commands::get_config,
+            commands::save_config,
+            commands::probe_llm_instances,
+            commands::parse_voice_utterance_preview,
+            commands::start_dictation_session,
+            commands::feed_dictation_utterance,
+            commands::finish_and_organize_session,
+            commands::process_inbox_drafts,
+            commands::list_pending_proposals,
+            commands::preview_edited_proposal,
+            commands::approve_proposal,
+            commands::reject_proposal,
+            commands::vault_list_dir,
+            commands::vault_list_tree,
+            commands::vault_create_dir,
+            commands::vault_read_note,
+            commands::vault_create_note,
+            commands::vault_update_note,
+            commands::vault_rename_or_move,
+            commands::vault_delete_entry,
+            commands::vault_search,
+            commands::vault_file_history,
+            commands::vault_commit_diff,
+            commands::vault_restore_note,
         ])
         .run(tauri::generate_context!())
         .expect("erreur lors du lancement de l'application voice2Notes");

@@ -1,0 +1,106 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use voice2notes_git_vault::{GitAuthor, GitVault};
+use voice2notes_llm_client::{FailoverRouterConfig, FreeLlmRouter};
+use voice2notes_note_organizer::{
+    AgentConfig, ClassificationProposal, DictationSession, VoiceCommandConfig,
+};
+use voice2notes_sync_engine::SyncConfig;
+
+const CONFIG_FILENAME: &str = "voice2notes-config.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub vault_path: String,
+    pub git_author: GitAuthor,
+    pub llm: FailoverRouterConfig,
+    pub voice: VoiceCommandConfig,
+    pub agent: AgentConfig,
+    pub sync: SyncConfig,
+}
+
+impl AppConfig {
+    pub fn default_for_data_dir(data_dir: &Path) -> Self {
+        let vault_path = data_dir.join("vault").to_string_lossy().to_string();
+        Self {
+            vault_path,
+            git_author: GitAuthor::default(),
+            llm: FailoverRouterConfig::default(),
+            voice: VoiceCommandConfig::default(),
+            agent: AgentConfig::default(),
+            sync: SyncConfig::default(),
+        }
+    }
+}
+
+pub struct AppState {
+    config_path: PathBuf,
+    pub config: Mutex<AppConfig>,
+    pub active_session: Mutex<Option<DictationSession>>,
+    pub pending_proposals: Mutex<Vec<ClassificationProposal>>,
+}
+
+impl AppState {
+    pub fn load_or_init(data_dir: &Path) -> Result<Self, String> {
+        fs::create_dir_all(data_dir)
+            .map_err(|e| format!("impossible de créer app_data_dir : {e}"))?;
+        let config_path = data_dir.join(CONFIG_FILENAME);
+
+        let config = if config_path.is_file() {
+            let raw = fs::read_to_string(&config_path)
+                .map_err(|e| format!("lecture config impossible : {e}"))?;
+            serde_json::from_str::<AppConfig>(&raw)
+                .unwrap_or_else(|_| AppConfig::default_for_data_dir(data_dir))
+        } else {
+            let defaults = AppConfig::default_for_data_dir(data_dir);
+            let serialized = serde_json::to_string_pretty(&defaults)
+                .map_err(|e| format!("sérialisation config : {e}"))?;
+            fs::write(&config_path, serialized)
+                .map_err(|e| format!("écriture config impossible : {e}"))?;
+            defaults
+        };
+
+        // Initialise immédiatement le dépôt Git Markdown s'il n'existe pas encore.
+        GitVault::init_or_open(&config.vault_path, config.git_author.clone())
+            .map_err(|e| format!("initialisation GitVault impossible : {e}"))?;
+
+        Ok(Self {
+            config_path,
+            config: Mutex::new(config),
+            active_session: Mutex::new(None),
+            pending_proposals: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub fn current_config(&self) -> AppConfig {
+        self.config.lock().expect("config mutex").clone()
+    }
+
+    pub fn update_config(&self, new_config: AppConfig) -> Result<AppConfig, String> {
+        // S'assure que le vault cible est valide et initialisé avant de sauvegarder.
+        GitVault::init_or_open(&new_config.vault_path, new_config.git_author.clone())
+            .map_err(|e| format!("vault invalide : {e}"))?;
+
+        let serialized = serde_json::to_string_pretty(&new_config)
+            .map_err(|e| format!("sérialisation config : {e}"))?;
+        fs::write(&self.config_path, serialized)
+            .map_err(|e| format!("sauvegarde config impossible : {e}"))?;
+
+        let mut guard = self.config.lock().expect("config mutex");
+        *guard = new_config.clone();
+        Ok(new_config)
+    }
+
+    pub fn open_vault(&self) -> Result<GitVault, String> {
+        let cfg = self.current_config();
+        GitVault::init_or_open(&cfg.vault_path, cfg.git_author)
+            .map_err(|e| format!("ouverture GitVault : {e}"))
+    }
+
+    pub fn build_router(&self) -> Result<FreeLlmRouter, String> {
+        let cfg = self.current_config();
+        FreeLlmRouter::new(cfg.llm).map_err(|e| format!("initialisation FreeLlmRouter : {e}"))
+    }
+}

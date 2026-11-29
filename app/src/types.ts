@@ -1,0 +1,260 @@
+export type RouterAvailability =
+  | 'primary_local_ready'
+  | 'backup_server_active'
+  | 'offline_or_exhausted';
+
+export type EndpointSource = 'primary_local' | 'backup_server';
+
+export interface GitAuthor {
+  name: string;
+  email: string;
+}
+
+export interface FreeLlmInstanceConfig {
+  base_url: string;
+  api_key: string;
+  enabled: boolean;
+  timeout_ms: number;
+}
+
+export interface CompetencyPolicy {
+  default_model: string;
+  preferred_model_patterns: string[];
+  min_ready_models: number;
+}
+
+export interface FailoverRouterConfig {
+  primary_local: FreeLlmInstanceConfig;
+  backup_server: FreeLlmInstanceConfig | null;
+  competency: CompetencyPolicy;
+  primary_cooldown_secs: number;
+}
+
+export interface VoiceCommandConfig {
+  wake_word: string;
+  language: string;
+}
+
+export interface AgentConfig {
+  model: string;
+  max_tool_turns: number;
+  temperature: number;
+}
+
+export type SyncBackendKind =
+  | 'local_only'
+  | 'git_remote'
+  | 'ftp_backup'
+  | 'sftp_backup'
+  | 'google_drive_backup';
+
+export interface GitRemoteConfig {
+  remote_url: string;
+  branch: string;
+  auto_push: boolean;
+}
+
+export interface BackupTargetConfig {
+  kind: SyncBackendKind;
+  endpoint: string;
+  remote_dir: string;
+  enabled: boolean;
+}
+
+export interface SyncConfig {
+  primary_mode: SyncBackendKind;
+  git_remote: GitRemoteConfig | null;
+  backup_targets: BackupTargetConfig[];
+  wifi_only: boolean;
+}
+
+export interface AppConfig {
+  vault_path: string;
+  git_author: GitAuthor;
+  llm: FailoverRouterConfig;
+  voice: VoiceCommandConfig;
+  agent: AgentConfig;
+  sync: SyncConfig;
+}
+
+export interface AppStatus {
+  version: string;
+  platform: string;
+  vault_path: string;
+  llm_status: RouterAvailability;
+  sync_mode: string;
+  inbox_count: number;
+  pending_proposals_count: number;
+}
+
+export interface InstanceDiagnostic {
+  reachable: boolean;
+  competent_ready: boolean;
+  total_ready_models: number;
+  competent_ready_models: string[];
+  error: string | null;
+}
+
+export interface LlmProbeReport {
+  primary: InstanceDiagnostic;
+  backup: InstanceDiagnostic | null;
+  availability: RouterAvailability;
+}
+
+export interface DictationSegment {
+  text: string;
+  theme: string | null;
+  target_doc: string | null;
+  section_hint: string | null;
+}
+
+export type VoiceCommand =
+  | { type: 'set_theme'; value: string }
+  | { type: 'new_document'; value: string }
+  | { type: 'append_to_document'; value: string }
+  | { type: 'new_section'; value: string }
+  | { type: 'cancel_last' }
+  | { type: 'pause' }
+  | { type: 'resume' }
+  | { type: 'stop_and_process' };
+
+export type SessionStatus = 'recording' | 'paused' | 'finished';
+
+export interface DictationSession {
+  config: VoiceCommandConfig;
+  status: SessionStatus;
+  current_theme: string | null;
+  current_target_doc: string | null;
+  requested_new_doc: string | null;
+  current_section_hint: string | null;
+  segments: DictationSegment[];
+  directives_log: VoiceCommand[];
+}
+
+export type SessionEvent =
+  | { event: 'command_accepted'; command: VoiceCommand; haptic: string }
+  | { event: 'dictation_appended'; text: string }
+  | { event: 'ignored_while_paused' }
+  | { event: 'already_finished' };
+
+export interface UtteranceStepResponse {
+  event: SessionEvent;
+  session: DictationSession;
+}
+
+export type VaultOperation =
+  | { op: 'create_dir'; relative_path: string }
+  | {
+      op: 'create_doc';
+      relative_path: string;
+      title: string;
+      content_markdown: string;
+      tags: string[];
+    }
+  | { op: 'append_to_doc'; relative_path: string; markdown_chunk: string }
+  | {
+      op: 'insert_under_heading';
+      relative_path: string;
+      heading: string;
+      markdown_chunk: string;
+    }
+  | { op: 'update_frontmatter_tags'; relative_path: string; add_tags: string[] };
+
+export interface ClassificationProposal {
+  proposal_id: string;
+  summary: string;
+  target_theme: string | null;
+  cleaned_markdown: string;
+  operations: VaultOperation[];
+  source_endpoint: EndpointSource | null;
+  routed_via: string | null;
+  inbox_source_path: string | null;
+}
+
+export interface DiffLine {
+  kind: 'context' | 'added' | 'removed';
+  text: string;
+}
+
+export interface OperationPreview {
+  relative_path: string;
+  action_label: string;
+  existed_before: boolean;
+  diff_lines: DiffLine[];
+}
+
+export interface ProposalPreview {
+  proposal_id: string;
+  summary: string;
+  target_theme: string | null;
+  operations: OperationPreview[];
+}
+
+export interface PendingProposalBundle {
+  proposal: ClassificationProposal;
+  preview: ProposalPreview;
+}
+
+export type OrganizeOutcome =
+  | { outcome: 'proposal_ready'; proposal: ClassificationProposal }
+  | { outcome: 'queued_in_inbox'; relative_path: string; reason: string };
+
+export interface FinishSessionResponse {
+  outcome: OrganizeOutcome;
+  preview: ProposalPreview | null;
+}
+
+export interface GitCommitSummary {
+  oid: string;
+  short_oid: string;
+  message: string;
+  author: string;
+  timestamp: string;
+}
+
+export interface ApplyProposalReport {
+  proposal_id: string;
+  applied_paths: string[];
+  commits: GitCommitSummary[];
+  deleted_inbox_path: string | null;
+}
+
+export type VaultEntryKind = 'directory' | 'markdown_file' | 'other_file';
+
+export interface VaultEntry {
+  relative_path: string;
+  name: string;
+  kind: VaultEntryKind;
+}
+
+export interface NoteFrontmatter {
+  id: string;
+  title: string;
+  theme: string | null;
+  tags: string[];
+  created_at: string;
+  updated_at: string;
+  source: 'voice' | 'manual' | 'imported';
+}
+
+export interface NoteDocument {
+  relative_path: string;
+  frontmatter: NoteFrontmatter | null;
+  body: string;
+}
+
+export interface SearchQuery {
+  text: string | null;
+  theme: string | null;
+  tag: string | null;
+  limit: number;
+}
+
+export interface SearchHit {
+  relative_path: string;
+  title: string;
+  theme: string | null;
+  tags: string[];
+  snippet: string;
+  score: number;
+}

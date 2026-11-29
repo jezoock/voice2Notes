@@ -2,34 +2,133 @@ import 'dot-stash/dist/css/default.css';
 import './styles/main.scss';
 import type {} from 'dot-stash';
 import { defineCustomElements } from 'dot-stash/loader';
+import { listen } from '@tauri-apps/api/event';
 import {
+  approveProposal,
+  feedDictationUtterance,
+  finishAndOrganizeSession,
   getAppStatus,
-  previewVoiceUtterance,
-  type AppStatus,
-  type RouterAvailability,
+  getConfig,
+  isTauriRuntime,
+  listPendingProposals,
+  previewEditedProposal,
+  probeLlmInstances,
+  processInboxDrafts,
+  rejectProposal,
+  saveConfig,
+  startDictationSession,
+  vaultCommitDiff,
+  vaultCreateDir,
+  vaultCreateNote,
+  vaultDeleteEntry,
+  vaultFileHistory,
+  vaultListDir,
+  vaultReadNote,
+  vaultRenameOrMove,
+  vaultRestoreNote,
+  vaultSearch,
+  vaultUpdateNote,
 } from './services/tauri-bridge';
+import type {
+  AppConfig,
+  AppStatus,
+  ClassificationProposal,
+  DictationSession,
+  GitCommitSummary,
+  LlmProbeReport,
+  NoteDocument,
+  PendingProposalBundle,
+  RouterAvailability,
+  SearchHit,
+  VaultEntry,
+} from './types';
+import { bindDictaphoneEvents, renderDictaphoneView } from './views/dictaphone';
+import { bindExplorerEvents, renderExplorerView, type EditorTab } from './views/explorer';
+import { bindProposalsEvents, renderProposalsView } from './views/proposals';
+import { bindSettingsEvents, renderSettingsView } from './views/settings';
 
 defineCustomElements();
 
 type ViewId = 'dictaphone' | 'proposals' | 'explorer' | 'settings';
 
-interface AppState {
-  activeView: ViewId;
-  recording: boolean;
-  detectedTheme: string | null;
-  wakeWord: string;
-  transcriptLines: string[];
-  status: AppStatus | null;
+interface BrowserSpeechRecognitionEvent {
+  results: ArrayLike<{
+    isFinal: boolean;
+    0: { transcript: string };
+  }>;
 }
 
-const state: AppState = {
+interface BrowserSpeechRecognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+}
+
+type SpeechCtor = new () => BrowserSpeechRecognition;
+
+function getSpeechCtor(): SpeechCtor | null {
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechCtor;
+    webkitSpeechRecognition?: SpeechCtor;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
+
+interface GlobalState {
+  activeView: ViewId;
+  status: AppStatus | null;
+  config: AppConfig | null;
+  session: DictationSession | null;
+  analyzing: boolean;
+  dictaphoneError: string | null;
+  proposals: PendingProposalBundle[];
+  busyProposalId: string | null;
+  editingProposalId: string | null;
+  currentDir: string | null;
+  entries: VaultEntry[];
+  searchText: string;
+  searchHits: SearchHit[] | null;
+  openNote: NoteDocument | null;
+  editorTab: EditorTab;
+  fileHistory: GitCommitSummary[];
+  selectedDiff: { oid: string; patch: string } | null;
+  creatingKind: 'dir' | 'note' | null;
+  movingEntry: VaultEntry | null;
+  probeReport: LlmProbeReport | null;
+  probing: boolean;
+  savingSettings: boolean;
+}
+
+const state: GlobalState = {
   activeView: 'dictaphone',
-  recording: false,
-  detectedTheme: null,
-  wakeWord: 'Application',
-  transcriptLines: [],
   status: null,
+  config: null,
+  session: null,
+  analyzing: false,
+  dictaphoneError: null,
+  proposals: [],
+  busyProposalId: null,
+  editingProposalId: null,
+  currentDir: null,
+  entries: [],
+  searchText: '',
+  searchHits: null,
+  openNote: null,
+  editorTab: 'edit',
+  fileHistory: [],
+  selectedDiff: null,
+  creatingKind: null,
+  movingEntry: null,
+  probeReport: null,
+  probing: false,
+  savingSettings: false,
 };
+
+let recognition: BrowserSpeechRecognition | null = null;
 
 function badgeForAvailability(avail: RouterAvailability): {
   type: 'success' | 'warning' | 'error';
@@ -45,14 +144,6 @@ function badgeForAvailability(avail: RouterAvailability): {
   }
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
-}
-
 function showToast(message: string): void {
   const toaster = document.querySelector<HTMLDsToasterElement>('#v2n-toaster');
   if (!toaster) return;
@@ -60,120 +151,484 @@ function showToast(message: string): void {
   void toaster.displayToast();
 }
 
-function renderActiveView(): string {
+function stopBrowserSpeech(): void {
+  if (recognition) {
+    recognition.onend = null;
+    try {
+      recognition.stop();
+    } catch {
+      // Déjà arrêté
+    }
+    recognition = null;
+  }
+}
+
+function startBrowserSpeech(): void {
+  const Ctor = getSpeechCtor();
+  if (!Ctor) return;
+  stopBrowserSpeech();
+  const rec = new Ctor();
+  rec.lang = state.config?.voice.language === 'fr' ? 'fr-FR' : (state.config?.voice.language ?? 'fr-FR');
+  rec.continuous = true;
+  rec.interimResults = false;
+  rec.onresult = (event) => {
+    const last = event.results[event.results.length - 1];
+    if (last?.isFinal) {
+      const text = last[0]?.transcript?.trim();
+      if (text) void handleFeedUtterance(text);
+    }
+  };
+  rec.onend = () => {
+    if (state.session?.status === 'recording') {
+      try {
+        rec.start();
+      } catch {
+        // Ignore restart race
+      }
+    }
+  };
+  recognition = rec;
+  try {
+    rec.start();
+  } catch {
+    recognition = null;
+  }
+}
+
+async function refreshStatus(): Promise<void> {
+  try {
+    state.status = await getAppStatus();
+  } catch {
+    // Garde le dernier statut connu
+  }
+}
+
+async function loadExplorerDir(relDir: string | null): Promise<void> {
+  state.currentDir = relDir;
+  state.searchHits = null;
+  state.creatingKind = null;
+  state.movingEntry = null;
+  try {
+    state.entries = await vaultListDir(relDir);
+  } catch (err) {
+    showToast(`Erreur explorateur : ${String(err)}`);
+    state.entries = [];
+  }
+  render();
+}
+
+async function loadProposals(): Promise<void> {
+  try {
+    state.proposals = await listPendingProposals();
+  } catch (err) {
+    showToast(`Erreur propositions : ${String(err)}`);
+  }
+  await refreshStatus();
+  render();
+}
+
+async function handleToggleRecord(): Promise<void> {
+  if (state.session?.status === 'recording') {
+    stopBrowserSpeech();
+    await handleFinishAndOrganize();
+    return;
+  }
+  state.dictaphoneError = null;
+  state.session = await startDictationSession();
+  startBrowserSpeech();
+  render();
+  showToast('Mode dictaphone démarré');
+}
+
+async function handleFeedUtterance(text: string): Promise<void> {
+  state.dictaphoneError = null;
+  const step = await feedDictationUtterance(text);
+  state.session = step.session;
+
+  if (step.event.event === 'command_accepted') {
+    const cmd = step.event.command;
+    if (cmd.type === 'set_theme') {
+      showToast(`Commande : thème « ${cmd.value} »`);
+    } else if (cmd.type === 'new_section') {
+      showToast(`Commande : section « ${cmd.value} »`);
+    } else if (cmd.type === 'cancel_last') {
+      showToast('Dernier segment annulé');
+    } else if (cmd.type === 'pause') {
+      stopBrowserSpeech();
+      showToast('Dictée en pause');
+    } else if (cmd.type === 'resume') {
+      startBrowserSpeech();
+      showToast('Dictée reprise');
+    } else if (cmd.type === 'stop_and_process') {
+      stopBrowserSpeech();
+      render();
+      await handleFinishAndOrganize();
+      return;
+    }
+  }
+  render();
+}
+
+async function handleFinishAndOrganize(): Promise<void> {
+  if (!state.session || state.session.segments.length === 0) {
+    state.session = null;
+    stopBrowserSpeech();
+    render();
+    showToast('Dictée arrêtée (aucun segment)');
+    return;
+  }
+
+  state.analyzing = true;
+  state.dictaphoneError = null;
+  render();
+
+  try {
+    const res = await finishAndOrganizeSession();
+    state.session = null;
+    if (res.outcome.outcome === 'proposal_ready') {
+      await loadProposals();
+      state.activeView = 'proposals';
+      render();
+      showToast('Proposition de classement prête à valider');
+    } else {
+      await refreshStatus();
+      render();
+      showToast(`Hors-ligne : brouillon sauvegardé dans ${res.outcome.relative_path}`);
+    }
+  } catch (err) {
+    state.dictaphoneError = String(err);
+    render();
+  } finally {
+    state.analyzing = false;
+    render();
+  }
+}
+
+async function handleProcessInbox(): Promise<void> {
+  state.analyzing = true;
+  render();
+  try {
+    const bundles = await processInboxDrafts();
+    await loadProposals();
+    if (bundles.length > 0) {
+      state.activeView = 'proposals';
+      showToast(`${bundles.length} proposition(s) générée(s) depuis _inbox/`);
+    } else {
+      showToast('Aucune proposition générée (vérifier FreeLLMAPI)');
+    }
+  } catch (err) {
+    showToast(`Erreur _inbox : ${String(err)}`);
+  } finally {
+    state.analyzing = false;
+    render();
+  }
+}
+
+function renderActiveViewMarkup(): string {
   switch (state.activeView) {
     case 'dictaphone':
-      return `
-        <section class="v2n-card v2n-dictaphone-hero">
-          <button
-            id="v2n-record-toggle"
-            type="button"
-            class="v2n-record-btn ${state.recording ? 'v2n-record-btn--recording' : ''}"
-            aria-pressed="${state.recording}"
-            aria-label="${state.recording ? 'Arrêter la dictée' : 'Démarrer le dictaphone'}"
-          >
-            <ds-icon type="${state.recording ? 'stop' : 'play'}"></ds-icon>
-          </button>
-          <div>
-            <strong>${state.recording ? 'Écoute active…' : 'Prêt à dicter'}</strong>
-            <p class="v2n-muted">
-              Exemple : « ${escapeHtml(state.wakeWord)} organise dans Thème A » puis « ${escapeHtml(state.wakeWord)} termine ».
-            </p>
-          </div>
-          <div class="v2n-meta-row">
-            <ds-badge type="${state.detectedTheme ? 'info' : 'neutral'}">
-              ${state.detectedTheme ? `Thème : ${escapeHtml(state.detectedTheme)}` : 'Thème : auto'}
-            </ds-badge>
-            <ds-badge type="neutral">Stockage : Git Markdown</ds-badge>
-          </div>
-        </section>
+      return renderDictaphoneView({
+        session: state.session,
+        analyzing: state.analyzing,
+        wakeWord: state.config?.voice.wake_word ?? 'Application',
+        status: state.status,
+        speechApiSupported: getSpeechCtor() !== null,
+        lastError: state.dictaphoneError,
+      });
+    case 'proposals':
+      return renderProposalsView({
+        bundles: state.proposals,
+        busyId: state.busyProposalId,
+        editingId: state.editingProposalId,
+      });
+    case 'explorer':
+      return renderExplorerView({
+        currentDir: state.currentDir,
+        entries: state.entries,
+        searchText: state.searchText,
+        searchHits: state.searchHits,
+        openNote: state.openNote,
+        editorTab: state.editorTab,
+        fileHistory: state.fileHistory,
+        selectedDiff: state.selectedDiff,
+        creatingKind: state.creatingKind,
+        movingEntry: state.movingEntry,
+      });
+    case 'settings':
+      return renderSettingsView({
+        config: state.config,
+        probeReport: state.probeReport,
+        probing: state.probing,
+        saving: state.savingSettings,
+      });
+  }
+}
 
-        <section class="v2n-card v2n-stack">
-          <ds-field label="Simulateur de segment vocal (Phase 0)">
-            <input
-              id="v2n-utterance-input"
-              type="text"
-              placeholder="Application organise dans Thème A"
-            />
-          </ds-field>
-          <div>
-            <button id="v2n-utterance-test" type="button" class="v2n-icon-btn v2n-icon-btn--primary">
-              <ds-icon type="ok"></ds-icon>
-              <span>Tester le parseur</span>
-            </button>
-          </div>
-          ${
-            state.transcriptLines.length > 0
-              ? `<div class="v2n-stack">${state.transcriptLines
-                  .map((line) => `<div>${escapeHtml(line)}</div>`)
-                  .join('')}</div>`
-              : '<p class="v2n-muted">Aucun segment dicté dans cette session.</p>'
-          }
-        </section>
-      `;
+function bindActiveViewEvents(mainEl: HTMLElement): void {
+  switch (state.activeView) {
+    case 'dictaphone':
+      bindDictaphoneEvents(mainEl, {
+        onToggleRecord: () => void handleToggleRecord(),
+        onFeedUtterance: (text) => void handleFeedUtterance(text),
+        onFinishAndOrganize: () => void handleFinishAndOrganize(),
+        onProcessInbox: () => void handleProcessInbox(),
+      });
+      break;
 
     case 'proposals':
-      return `
-        <section class="v2n-card v2n-stack">
-          <ds-alert type="info" heading="Validation avant classement">
-            Les propositions de nettoyage et d'organisation générées par FreeLLMAPI apparaîtront ici
-            avec leur diff avant écriture et commit dans le dépôt Git.
-          </ds-alert>
-          <p class="v2n-muted">Aucune proposition en attente (File _inbox : ${state.status?.inbox_count ?? 0}).</p>
-        </section>
-      `;
+      bindProposalsEvents(
+        mainEl,
+        {
+          bundles: state.proposals,
+          busyId: state.busyProposalId,
+          editingId: state.editingProposalId,
+        },
+        {
+          onRefresh: () => void loadProposals(),
+          onToggleEdit: (id) => {
+            state.editingProposalId = id;
+            render();
+          },
+          onSaveEdits: (edited: ClassificationProposal) => {
+            void previewEditedProposal(edited)
+              .then((preview) => {
+                state.proposals = state.proposals.map((b) =>
+                  b.proposal.proposal_id === edited.proposal_id ? { proposal: edited, preview } : b,
+                );
+                state.editingProposalId = null;
+                render();
+                showToast('Aperçu mis à jour');
+              })
+              .catch((err) => showToast(`Proposition invalide : ${String(err)}`));
+          },
+          onApprove: (proposal) => {
+            state.busyProposalId = proposal.proposal_id;
+            render();
+            void approveProposal(proposal)
+              .then(async (report) => {
+                await loadProposals();
+                await loadExplorerDir(state.currentDir);
+                showToast(`Classé et committé (${report.applied_paths.length} opération(s))`);
+              })
+              .catch((err) => showToast(`Échec validation : ${String(err)}`))
+              .finally(() => {
+                state.busyProposalId = null;
+                render();
+              });
+          },
+          onReject: (id, keepInInbox) => {
+            state.busyProposalId = id;
+            render();
+            void rejectProposal(id, keepInInbox)
+              .then(async (inboxPath) => {
+                await loadProposals();
+                showToast(
+                  inboxPath ? `Conservé dans ${inboxPath}` : 'Proposition rejetée',
+                );
+              })
+              .catch((err) => showToast(`Erreur : ${String(err)}`))
+              .finally(() => {
+                state.busyProposalId = null;
+                render();
+              });
+          },
+        },
+      );
+      break;
 
     case 'explorer':
-      return `
-        <section class="v2n-card v2n-stack">
-          <ds-breadcrumb label="Chemin du dépôt">
-            <ol>
-              <li><a href="#explorer">vault</a></li>
-              <li><span aria-current="page">racine</span></li>
-            </ol>
-          </ds-breadcrumb>
-          <ds-alert type="info" heading="Explorateur Git Markdown (Lot 1.1 & 1.5)">
-            Création, édition, déplacement et suppression manuelle des dossiers et documents Markdown
-            avec historique Git.
-          </ds-alert>
-        </section>
-      `;
+      bindExplorerEvents(
+        mainEl,
+        {
+          currentDir: state.currentDir,
+          entries: state.entries,
+          searchText: state.searchText,
+          searchHits: state.searchHits,
+          openNote: state.openNote,
+          editorTab: state.editorTab,
+          fileHistory: state.fileHistory,
+          selectedDiff: state.selectedDiff,
+          creatingKind: state.creatingKind,
+          movingEntry: state.movingEntry,
+        },
+        {
+          onNavigateDir: (relDir) => void loadExplorerDir(relDir),
+          onSearch: (text) => {
+            state.searchText = text;
+            if (!text) {
+              state.searchHits = null;
+              render();
+              return;
+            }
+            void vaultSearch({ text, theme: null, tag: null, limit: 30 })
+              .then((hits) => {
+                state.searchHits = hits;
+                render();
+              })
+              .catch((err) => showToast(`Erreur recherche : ${String(err)}`));
+          },
+          onOpenNote: (relPath) => {
+            void Promise.all([vaultReadNote(relPath), vaultFileHistory(relPath, 20)])
+              .then(([doc, history]) => {
+                state.openNote = doc;
+                state.fileHistory = history;
+                state.editorTab = 'edit';
+                state.selectedDiff = null;
+                render();
+              })
+              .catch((err) => showToast(`Impossible d'ouvrir : ${String(err)}`));
+          },
+          onCloseNote: () => {
+            state.openNote = null;
+            state.selectedDiff = null;
+            void loadExplorerDir(state.currentDir);
+          },
+          onSwitchEditorTab: (tab) => {
+            state.editorTab = tab;
+            render();
+          },
+          onSaveNote: (title, theme, tags, body) => {
+            if (!state.openNote) return;
+            const relPath = state.openNote.relative_path;
+            const now = new Date().toISOString();
+            const fm = state.openNote.frontmatter
+              ? { ...state.openNote.frontmatter, title, theme, tags, updated_at: now }
+              : {
+                  id: crypto.randomUUID(),
+                  title,
+                  theme,
+                  tags,
+                  created_at: now,
+                  updated_at: now,
+                  source: 'manual' as const,
+                };
+            void vaultUpdateNote(relPath, fm, body)
+              .then(async () => {
+                state.openNote = await vaultReadNote(relPath);
+                state.fileHistory = await vaultFileHistory(relPath, 20);
+                render();
+                showToast('Note enregistrée et committée');
+              })
+              .catch((err) => showToast(`Erreur sauvegarde : ${String(err)}`));
+          },
+          onInspectCommit: (oid) => {
+            void vaultCommitDiff(oid)
+              .then((patch) => {
+                state.selectedDiff = { oid, patch };
+                render();
+              })
+              .catch((err) => showToast(`Erreur diff : ${String(err)}`));
+          },
+          onRestoreCommit: (oid) => {
+            if (!state.openNote) return;
+            const relPath = state.openNote.relative_path;
+            void vaultRestoreNote(relPath, oid)
+              .then(async () => {
+                state.openNote = await vaultReadNote(relPath);
+                state.fileHistory = await vaultFileHistory(relPath, 20);
+                state.editorTab = 'edit';
+                state.selectedDiff = null;
+                render();
+                showToast('Version restaurée et committée');
+              })
+              .catch((err) => showToast(`Erreur restauration : ${String(err)}`));
+          },
+          onStartCreate: (kind) => {
+            state.creatingKind = kind;
+            state.movingEntry = null;
+            render();
+          },
+          onConfirmCreateDir: (name) => {
+            const rel = state.currentDir ? `${state.currentDir}/${name}` : name;
+            void vaultCreateDir(rel)
+              .then(async () => {
+                await loadExplorerDir(state.currentDir);
+                showToast(`Dossier « ${name} » créé`);
+              })
+              .catch((err) => showToast(`Erreur création dossier : ${String(err)}`));
+          },
+          onConfirmCreateNote: (filename, title) => {
+            const rel = state.currentDir ? `${state.currentDir}/${filename}` : filename;
+            const theme = state.currentDir?.split('/')[0] ?? null;
+            void vaultCreateNote(rel, title, theme, [], `# ${title}\n\n`)
+              .then(async () => {
+                await loadExplorerDir(state.currentDir);
+                state.openNote = await vaultReadNote(rel);
+                state.fileHistory = await vaultFileHistory(rel, 20);
+                state.editorTab = 'edit';
+                render();
+                showToast(`Note « ${title} » créée`);
+              })
+              .catch((err) => showToast(`Erreur création note : ${String(err)}`));
+          },
+          onStartMove: (entry) => {
+            state.movingEntry = entry;
+            state.creatingKind = null;
+            render();
+          },
+          onConfirmMove: (fromRel, toRel) => {
+            void vaultRenameOrMove(fromRel, toRel)
+              .then(async () => {
+                await loadExplorerDir(state.currentDir);
+                showToast(`Déplacé vers ${toRel}`);
+              })
+              .catch((err) => showToast(`Erreur déplacement : ${String(err)}`));
+          },
+          onDeleteEntry: (entry) => {
+            void vaultDeleteEntry(entry.relative_path)
+              .then(async () => {
+                await loadExplorerDir(state.currentDir);
+                showToast(`Supprimé : ${entry.name}`);
+              })
+              .catch((err) => showToast(`Erreur suppression : ${String(err)}`));
+          },
+        },
+      );
+      break;
 
     case 'settings':
-      return `
-        <section class="v2n-card v2n-stack">
-          <ds-panel type="collapsible" expanded>
-            <span slot="title">FreeLLMAPI — Instance Primaire (Téléphone)</span>
-            <div class="v2n-stack">
-              <ds-field label="URL locale">
-                <input type="url" value="http://127.0.0.1:3001/v1" />
-              </ds-field>
-              <ds-field label="Stratégie par défaut">
-                <input type="text" value="auto:smart" />
-              </ds-field>
-            </div>
-          </ds-panel>
-
-          <ds-panel type="collapsible" expanded>
-            <span slot="title">FreeLLMAPI — Instance Backup (Serveur distant)</span>
-            <div class="v2n-stack">
-              <ds-toggle type="switch" name="backup-enabled">
-                Activer la bascule automatique si les tokens locaux sont épuisés
-              </ds-toggle>
-              <ds-field label="URL serveur backup (HTTPS / Tailscale)">
-                <input type="url" placeholder="https://freellm.mon-serveur.ts.net/v1" />
-              </ds-field>
-            </div>
-          </ds-panel>
-
-          <ds-panel type="collapsible">
-            <span slot="title">Stockage Git & Backends de backup</span>
-            <div class="v2n-stack">
-              <p class="v2n-muted">Mode par défaut : Local + Git Remote. Backups optionnels : FTP/SFTP, Google Drive.</p>
-            </div>
-          </ds-panel>
-        </section>
-      `;
+      bindSettingsEvents(
+        mainEl,
+        {
+          config: state.config,
+          probeReport: state.probeReport,
+          probing: state.probing,
+          saving: state.savingSettings,
+        },
+        {
+          onProbe: () => {
+            state.probing = true;
+            render();
+            void probeLlmInstances()
+              .then(async (report) => {
+                state.probeReport = report;
+                await refreshStatus();
+                showToast('Test FreeLLMAPI terminé');
+              })
+              .catch((err) => showToast(`Erreur test : ${String(err)}`))
+              .finally(() => {
+                state.probing = false;
+                render();
+              });
+          },
+          onSave: (updated) => {
+            state.savingSettings = true;
+            render();
+            void saveConfig(updated)
+              .then(async (saved) => {
+                state.config = saved;
+                await refreshStatus();
+                showToast('Paramètres enregistrés');
+              })
+              .catch((err) => showToast(`Erreur sauvegarde : ${String(err)}`))
+              .finally(() => {
+                state.savingSettings = false;
+                render();
+              });
+          },
+        },
+      );
+      break;
   }
 }
 
@@ -182,6 +637,7 @@ function render(): void {
   if (!root) return;
 
   const badge = badgeForAvailability(state.status?.llm_status ?? 'primary_local_ready');
+  const pendingCount = state.proposals.length;
 
   root.innerHTML = `
     <div class="v2n-shell">
@@ -192,6 +648,11 @@ function render(): void {
           </button>
           <strong>voice2Notes</strong>
           <div slot="after" class="v2n-topbar__actions">
+            ${
+              pendingCount > 0
+                ? `<ds-badge type="info" count="${pendingCount}" label="${pendingCount} proposition(s) à valider"></ds-badge>`
+                : ''
+            }
             <ds-badge type="${badge.type}">${badge.text}</ds-badge>
           </div>
         </ds-title-bar>
@@ -203,7 +664,7 @@ function render(): void {
             <ds-icon type="play"></ds-icon><span>Dictaphone</span>
           </button>
           <button type="button" class="v2n-sidebar-nav__item" data-view="proposals" ${state.activeView === 'proposals' ? 'aria-current="page"' : ''}>
-            <ds-icon type="ok-circle"></ds-icon><span>Propositions IA</span>
+            <ds-icon type="ok-circle"></ds-icon><span>Propositions IA (${pendingCount})</span>
           </button>
           <button type="button" class="v2n-sidebar-nav__item" data-view="explorer" ${state.activeView === 'explorer' ? 'aria-current="page"' : ''}>
             <ds-icon type="folder"></ds-icon><span>Explorateur</span>
@@ -214,8 +675,8 @@ function render(): void {
         </nav>
       </ds-sidebar>
 
-      <main class="v2n-main">
-        ${renderActiveView()}
+      <main id="v2n-main" class="v2n-main">
+        ${renderActiveViewMarkup()}
       </main>
 
       <nav class="v2n-bottom-tabs" aria-label="Navigation rapide">
@@ -223,7 +684,7 @@ function render(): void {
           <ds-icon type="play"></ds-icon><span>Dicter</span>
         </button>
         <button type="button" class="v2n-bottom-tabs__btn" data-view="proposals" ${state.activeView === 'proposals' ? 'aria-current="page"' : ''}>
-          <ds-icon type="ok-circle"></ds-icon><span>Valider</span>
+          <ds-icon type="ok-circle"></ds-icon><span>Valider${pendingCount > 0 ? ` (${pendingCount})` : ''}</span>
         </button>
         <button type="button" class="v2n-bottom-tabs__btn" data-view="explorer" ${state.activeView === 'explorer' ? 'aria-current="page"' : ''}>
           <ds-icon type="folder"></ds-icon><span>Notes</span>
@@ -237,62 +698,49 @@ function render(): void {
     </div>
   `;
 
-  bindEvents();
-}
-
-function bindEvents(): void {
-  const menuBtn = document.querySelector<HTMLButtonElement>('#v2n-menu-btn');
   const sidebar = document.querySelector<HTMLDsSidebarElement>('#v2n-sidebar');
-  menuBtn?.addEventListener('click', () => {
+  document.querySelector<HTMLButtonElement>('#v2n-menu-btn')?.addEventListener('click', () => {
     void sidebar?.toggle();
   });
 
   document.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const target = btn.dataset.view as ViewId | undefined;
-      if (target) {
-        state.activeView = target;
-        void sidebar?.hide();
+      if (!target) return;
+      state.activeView = target;
+      void sidebar?.hide();
+      if (target === 'explorer') {
+        void loadExplorerDir(state.currentDir);
+      } else if (target === 'proposals') {
+        void loadProposals();
+      } else {
         render();
       }
     });
   });
 
-  const recBtn = document.querySelector<HTMLButtonElement>('#v2n-record-toggle');
-  recBtn?.addEventListener('click', () => {
-    state.recording = !state.recording;
-    render();
-    showToast(state.recording ? 'Mode dictaphone démarré' : 'Dictée arrêtée');
-  });
-
-  const testBtn = document.querySelector<HTMLButtonElement>('#v2n-utterance-test');
-  const input = document.querySelector<HTMLInputElement>('#v2n-utterance-input');
-  testBtn?.addEventListener('click', () => {
-    const raw = input?.value.trim() ?? '';
-    if (!raw) return;
-    void previewVoiceUtterance(raw, state.wakeWord).then((res) => {
-      if (res.kind === 'command' && res.command) {
-        if (res.command.type === 'set_theme' && res.command.value) {
-          state.detectedTheme = res.command.value;
-          render();
-          showToast(`Commande détectée : Thème "${res.command.value}"`);
-        } else if (res.command.type === 'stop_and_process') {
-          state.recording = false;
-          render();
-          showToast('Commande détectée : Fin de note et analyse IA');
-        } else {
-          showToast(`Commande détectée : ${res.command.type}`);
-        }
-      } else if (res.text) {
-        state.transcriptLines.push(res.text);
-        render();
-      }
-    });
-  });
+  const mainEl = document.querySelector<HTMLElement>('#v2n-main');
+  if (mainEl) bindActiveViewEvents(mainEl);
 }
 
 async function bootstrap(): Promise<void> {
-  state.status = await getAppStatus();
+  const [status, config, proposals, entries] = await Promise.all([
+    getAppStatus(),
+    getConfig(),
+    listPendingProposals(),
+    vaultListDir(null),
+  ]);
+  state.status = status;
+  state.config = config;
+  state.proposals = proposals;
+  state.entries = entries;
+
+  if (isTauriRuntime()) {
+    await listen<string>('voice2notes://utterance', (event) => {
+      if (event.payload) void handleFeedUtterance(event.payload);
+    });
+  }
+
   render();
 }
 
