@@ -5,6 +5,8 @@ const COMMANDS: &[&str] = &[
     "get_recorder_status",
     "open_shortcut_settings",
     "speak_text",
+    "register_listener",
+    "remove_listener",
 ];
 
 fn main() {

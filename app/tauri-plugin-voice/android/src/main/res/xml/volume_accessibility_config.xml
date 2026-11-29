@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeViewClicked"
-    android:accessibilityFeedbackType="feedbackHaptic"
-    android:accessibilityFlags="flagRequestFilterKeyEvents"
-    android:canRequestFilterKeyEvents="true"
-    android:canRetrieveWindowContent="false"
-    android:description="@string/v2n_accessibility_desc"
-    android:notificationTimeout="100" />

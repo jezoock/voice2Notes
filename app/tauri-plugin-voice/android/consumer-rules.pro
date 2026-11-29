@@ -1,1 +1,2 @@
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 -keep class com.jezoock.voice2notes.voice.** { *; }

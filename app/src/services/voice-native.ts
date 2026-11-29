@@ -23,7 +23,7 @@ export interface NativeStateEvent {
   audioFilePath: string | null;
 }
 
-export type AndroidShortcutTarget = 'assistant' | 'accessibility' | 'app_details';
+export type AndroidShortcutTarget = 'assistant' | 'app_details';
 
 export async function getNativeRecorderStatus(): Promise<NativeRecorderStatus> {
   if (!isTauriRuntime()) {
@@ -84,17 +84,22 @@ export async function subscribeNativeVoiceEvents(handlers: {
   onStateChanged: (event: NativeStateEvent) => void;
 }): Promise<PluginListener[]> {
   if (!isTauriRuntime()) return [];
-  const l1 = await addPluginListener<NativeUtteranceEvent>(
-    'voice',
-    'utterance',
-    handlers.onUtterance,
-  );
-  const l2 = await addPluginListener<NativeStateEvent>(
-    'voice',
-    'recordingStateChanged',
-    handlers.onStateChanged,
-  );
-  return [l1, l2];
+  try {
+    const l1 = await addPluginListener<NativeUtteranceEvent>(
+      'voice',
+      'utterance',
+      handlers.onUtterance,
+    );
+    const l2 = await addPluginListener<NativeStateEvent>(
+      'voice',
+      'recordingStateChanged',
+      handlers.onStateChanged,
+    );
+    return [l1, l2];
+  } catch (err) {
+    console.warn('Écouteurs plugin voice natif indisponibles sur cette plateforme :', err);
+    return [];
+  }
 }
 
 export async function speakText(text: string, language = 'fr'): Promise<void> {

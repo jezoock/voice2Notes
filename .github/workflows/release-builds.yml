@@ -57,18 +57,69 @@ jobs:
         working-directory: app
         run: npm install --no-audit --no-fund
 
-      - name: Initialize Tauri Android project & build arm64 APK
+      - name: Initialize Tauri Android project & build arm64 Release APK
         working-directory: app
         run: |
           npm run build
           npx tauri android init --ci
-          npx tauri android build --apk --target aarch64 --debug
+          npx tauri android build --apk --target aarch64
+
+      - name: Align & sign Release APK (v2 + v3)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          UNSIGNED_APK="$(find app/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -type f | head -n 1)"
+          if [ -z "$UNSIGNED_APK" ]; then
+            echo "Aucun APK trouvé après tauri android build" >&2
+            exit 1
+          fi
+          echo "Signing APK: $UNSIGNED_APK"
+
+          KEYSTORE_PATH="/tmp/voice2notes-release.p12"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+            KS_PASS="$ANDROID_KEYSTORE_PASSWORD"
+            KEY_ALIAS="${ANDROID_KEY_ALIAS:-voice2notes}"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
+          else
+            KS_PASS="voice2notes-release-key"
+            KEY_ALIAS="voice2notes"
+            KEY_PASS="$KS_PASS"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storetype PKCS12 \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$KS_PASS" \
+              -keypass "$KEY_PASS" \
+              -dname "CN=voice2Notes, OU=Mobile, O=jezoock, L=Paris, C=FR"
+          fi
+
+          mkdir -p dist-android
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED_APK" /tmp/voice2notes-aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KS_PASS" \
+            --key-pass "pass:$KEY_PASS" \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out dist-android/voice2notes-arm64-release-signed.apk \
+            /tmp/voice2notes-aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose dist-android/voice2notes-arm64-release-signed.apk
+          ls -lh dist-android/voice2notes-arm64-release-signed.apk
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: voice2notes-android-arm64-apk
-          path: app/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: dist-android/voice2notes-arm64-release-signed.apk
           if-no-files-found: error
 
   desktop-builds:

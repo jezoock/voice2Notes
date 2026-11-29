@@ -39,7 +39,7 @@ pub struct HapticRequest {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenShortcutSettingsRequest {
-    /// `"assistant"` (appui Power), `"accessibility"` (boutons Volume) ou `"app_details"`.
+    /// `"assistant"` (appui Power) ou `"app_details"`.
     pub target: String,
 }
 
