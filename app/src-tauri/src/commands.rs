@@ -1025,14 +1025,14 @@ pub fn store_captured_recording(
         }
     }
 
-    let mut fm = NoteFrontmatter::new(clean_title.clone(), Some(clean_theme.clone()), note_source);
-    fm.tags = request.tags;
-
     let commit_prefix = match note_source {
         NoteSource::Manual => "note",
         NoteSource::Imported => "import",
         NoteSource::Voice => "voice",
     };
+
+    let mut fm = NoteFrontmatter::new(clean_title.clone(), Some(clean_theme.clone()), note_source);
+    fm.tags = request.tags;
 
     vault
         .create_note(
