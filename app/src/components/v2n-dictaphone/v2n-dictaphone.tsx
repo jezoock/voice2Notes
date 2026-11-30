@@ -1,4 +1,5 @@
 import { Component, State, h } from '@stencil/core';
+import type { PluginListener } from '@tauri-apps/api/core';
 import {
   DesktopAudioRecorder,
   formatMicrophoneError,
@@ -14,7 +15,13 @@ import {
   startDictationSession,
   storeCapturedRecording,
 } from '../../services/tauri-bridge';
-import { triggerNativeHaptic } from '../../services/voice-native';
+import {
+  getNativeRecorderStatus,
+  startNativeListening,
+  stopNativeListening,
+  subscribeNativeVoiceEvents,
+  triggerNativeHaptic,
+} from '../../services/voice-native';
 import {
   confirmAction,
   consumePendingAudioToTranscribe,
@@ -76,6 +83,8 @@ export class V2nDictaphone {
   @State() utteranceInput = '';
 
   private recorder = new DesktopAudioRecorder();
+  private usingNativeRecorder = false;
+  private nativeListeners: PluginListener[] = [];
   private recordingStartedAt = 0;
   private timerId: number | null = null;
   private stopping = false;
@@ -101,6 +110,7 @@ export class V2nDictaphone {
     });
     window.addEventListener('v2n:toggle-record', this.onToggleEvent);
     window.addEventListener('v2n:utterance', this.onUtteranceEvent);
+    void this.setupNativeVoiceIntegration();
   }
 
   disconnectedCallback(): void {
@@ -108,8 +118,54 @@ export class V2nDictaphone {
     this.stopTimer();
     this.recorder.cancel();
     this.revokePreview(this.captured);
+    for (const listener of this.nativeListeners) {
+      void listener.unregister();
+    }
+    this.nativeListeners = [];
     window.removeEventListener('v2n:toggle-record', this.onToggleEvent);
     window.removeEventListener('v2n:utterance', this.onUtteranceEvent);
+  }
+
+  private async setupNativeVoiceIntegration(): Promise<void> {
+    try {
+      const status = await getNativeRecorderStatus();
+      if (!status.platformSupported) return;
+
+      if (status.listening && !this.isRecording) {
+        this.usingNativeRecorder = true;
+        this.isRecording = true;
+        this.startTimer();
+      }
+
+      this.nativeListeners = await subscribeNativeVoiceEvents({
+        onUtterance: (ev) => {
+          if (ev.isFinal && ev.text.trim()) {
+            void this.handleFeedUtterance(ev.text);
+          }
+        },
+        onStateChanged: (ev) => {
+          if (ev.listening && !this.isRecording) {
+            this.usingNativeRecorder = true;
+            this.isRecording = true;
+            this.startTimer();
+          } else if (!ev.listening && this.isRecording && this.usingNativeRecorder && !this.stopping) {
+            this.usingNativeRecorder = false;
+            this.isRecording = false;
+            this.stopTimer();
+            const elapsed = Math.max(0, Date.now() - this.recordingStartedAt);
+            void this.openWizard({
+              audioFilePath: ev.audioFilePath,
+              audioPreviewUrl: null,
+              mimeType: ev.audioFilePath ? 'audio/mp4' : null,
+              durationMs: elapsed,
+              sizeBytes: 0,
+            });
+          }
+        },
+      });
+    } catch {
+      // Plateforme sans plugin natif Android
+    }
   }
 
   private revokePreview(draft: CapturedDraft | null): void {
@@ -259,7 +315,17 @@ export class V2nDictaphone {
         let durationMs = Math.max(0, Date.now() - this.recordingStartedAt);
         let sizeBytes = 0;
 
-        if (this.recorder.isRecording) {
+        if (this.usingNativeRecorder) {
+          this.usingNativeRecorder = false;
+          try {
+            const stopped = await stopNativeListening();
+            audioFilePath = stopped.audioFilePath;
+            mimeType = stopped.audioFilePath ? 'audio/mp4' : null;
+            if (stopped.durationMs > 0) durationMs = stopped.durationMs;
+          } catch (err) {
+            this.lastError = `Arrêt micro Android : ${String(err)}`;
+          }
+        } else if (this.recorder.isRecording) {
           const recorded = await this.recorder.stop();
           if (recorded) {
             audioPreviewUrl = recorded.previewUrl;
@@ -294,9 +360,28 @@ export class V2nDictaphone {
       return;
     }
 
+    if (this.shared.nativeVoiceSupported) {
+      try {
+        const lang = this.shared.config?.voice.language || 'fr';
+        const wakeWord = this.shared.config?.voice.wake_word || 'Application';
+        // enableLiveStt = false : enregistrement AAC-M4A continu et silencieux (zéro bip toutes les 3s).
+        await startNativeListening(lang, wakeWord, true, false);
+        this.usingNativeRecorder = true;
+        this.isRecording = true;
+        this.startTimer();
+        showToast('Enregistrement Android démarré (silencieux)');
+        return;
+      } catch (err) {
+        this.lastError = `Micro Android indisponible : ${String(err)}`;
+        this.session = null;
+        return;
+      }
+    }
+
     if (isMediaRecorderSupported()) {
       try {
         await this.recorder.start({ onLevel: (lvl) => this.updateMeter(lvl) });
+        this.usingNativeRecorder = false;
         this.isRecording = true;
         this.startTimer();
         showToast('Enregistrement micro démarré');

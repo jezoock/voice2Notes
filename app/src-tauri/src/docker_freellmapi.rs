@@ -652,7 +652,13 @@ pub fn open_external_url(url: String) -> Result<(), String> {
         Ok(())
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    {
+        let _ = clean;
+        Err("Ouverture directe de lien externe non prise en charge ici sur Android.".to_string())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
     {
         Command::new("xdg-open")
             .arg(clean)

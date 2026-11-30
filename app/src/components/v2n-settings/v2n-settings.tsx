@@ -28,6 +28,7 @@ import {
   subscribeStore,
   type SharedAppState,
 } from '../../state/app-store';
+import { openAndroidShortcutSettings } from '../../services/voice-native';
 import type {
   AppConfig,
   BackupTargetConfig,
@@ -1315,7 +1316,7 @@ export class V2nSettings {
           >
             <span slot="title" class="v2n-tab-title">
               <ds-icon type="sliders"></ds-icon>
-              <span>FreeLLMAPI &amp; Docker</span>
+              <span>{desktop ? 'FreeLLMAPI & Docker' : 'FreeLLMAPI'}</span>
             </span>
 
             <div class="v2n-stack">
@@ -1324,12 +1325,28 @@ export class V2nSettings {
               <ds-block section class="v2n-card" label="Connexion FreeLLMAPI locale">
                 <div class="v2n-stack">
                   <ds-title block>
-                    <h2>Connexion FreeLLMAPI locale (instance primaire)</h2>
+                    <h2>
+                      {desktop
+                        ? 'Connexion FreeLLMAPI locale (instance primaire)'
+                        : 'Connexion FreeLLMAPI (Termux local ou serveur distant)'}
+                    </h2>
                   </ds-title>
                   <p class="v2n-muted">
-                    Routeur local compatible OpenAI : utilise le conteneur Docker ci-dessus (port{' '}
-                    <code>3001</code>) ou l'application FreeLLMAPI Desktop Windows (port{' '}
-                    <code>31415</code>), ou désactive-le pour n'utiliser que des sources externes.
+                    {desktop ? (
+                      <span>
+                        Routeur local compatible OpenAI : utilise le conteneur Docker ci-dessus
+                        (port <code>3001</code>) ou l'application FreeLLMAPI Desktop Windows (port{' '}
+                        <code>31415</code>), ou désactive-le pour n'utiliser que des sources
+                        externes.
+                      </span>
+                    ) : (
+                      <span>
+                        Connecte ton instance FreeLLMAPI (PC / serveur Docker sur ton réseau local ou
+                        Tailscale, ou Termux local sur le port <code>3001</code>), ou désactive-la
+                        pour utiliser directement Groq, OpenRouter ou Gemini dans l'onglet Sources
+                        IA externes.
+                      </span>
+                    )}
                   </p>
 
                   <div class="v2n-actions-row">
@@ -1855,6 +1872,47 @@ export class V2nSettings {
                       <strong>Raccourci global :</strong> <code>Ctrl + Shift + Espace</code> démarre
                       ou arrête l'enregistrement depuis n'importe quelle application Windows.
                     </p>
+                  </div>
+                </ds-block>
+              )}
+
+              {!desktop && this.shared.nativeVoiceSupported && (
+                <ds-block section class="v2n-card" label="Raccourcis et permissions Android">
+                  <div class="v2n-stack">
+                    <ds-title block>
+                      <h2>Raccourcis &amp; Permissions Android</h2>
+                    </ds-title>
+                    <p class="v2n-muted">
+                      Configure voice2Notes comme assistant vocal par défaut (appui long sur le
+                      bouton Power), ou utilise la tuile Paramètres Rapides et le widget écran
+                      d'accueil.
+                    </p>
+                    <div class="v2n-actions-row">
+                      <ds-trigger
+                        type="button"
+                        mods="sm,stl-2"
+                        onClick={() =>
+                          void openAndroidShortcutSettings('assistant').catch((err) =>
+                            showToast(`Impossible d'ouvrir : ${String(err)}`, 'error'),
+                          )
+                        }
+                      >
+                        <ds-icon type="sliders"></ds-icon>
+                        <span>Assistant vocal par défaut</span>
+                      </ds-trigger>
+                      <ds-trigger
+                        type="button"
+                        mods="sm,stl-3"
+                        onClick={() =>
+                          void openAndroidShortcutSettings('app_details').catch((err) =>
+                            showToast(`Impossible d'ouvrir : ${String(err)}`, 'error'),
+                          )
+                        }
+                      >
+                        <ds-icon type="cog"></ds-icon>
+                        <span>Permissions &amp; batterie</span>
+                      </ds-trigger>
+                    </div>
                   </div>
                 </ds-block>
               )}
