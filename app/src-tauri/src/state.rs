@@ -106,6 +106,10 @@ impl AppState {
         self.data_dir.join("captures")
     }
 
+    pub fn freellmapi_dir(&self) -> PathBuf {
+        self.data_dir.join("freellmapi")
+    }
+
     pub fn current_config(&self) -> AppConfig {
         self.config.lock().expect("config mutex").clone()
     }
