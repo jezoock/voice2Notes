@@ -174,6 +174,7 @@ fn ensure_compose_files(dir: &Path, port: u16, expose_lan: bool) -> Result<EnvVa
 }
 
 fn docker_cmd() -> Command {
+    #[allow(unused_mut)]
     let mut cmd = Command::new("docker");
     #[cfg(target_os = "windows")]
     {
