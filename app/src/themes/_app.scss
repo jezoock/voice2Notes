@@ -43,6 +43,20 @@ $v2n-icons: (
   }
 }
 
+// Garantit que l'attribut [hidden] masque toujours les badges dot-stash et panneaux de vues
+[hidden] {
+  display: none !important;
+}
+
+v2n-nav,
+v2n-dictaphone,
+v2n-proposals,
+v2n-explorer,
+v2n-assistant,
+v2n-settings {
+  display: block;
+}
+
 // Empêche tout espace fantôme avant hydratation de ds-sidebar
 ds-sidebar:not(.hydrated) {
   position: fixed;

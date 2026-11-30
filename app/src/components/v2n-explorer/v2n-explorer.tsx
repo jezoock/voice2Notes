@@ -37,7 +37,7 @@ import type {
   VaultEntry,
 } from '../../types';
 import { renderMarkdownPreview } from '../../utils/html';
-import { formatBytes } from '../v2n-dictaphone/v2n-dictaphone';
+import { formatBytes } from '../../utils/format';
 
 type EditorTab = 'edit' | 'split' | 'preview' | 'history';
 

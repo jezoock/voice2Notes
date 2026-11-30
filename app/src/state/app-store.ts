@@ -89,18 +89,19 @@ let confirmResolver: ((ok: boolean) => void) | null = null;
 let initialized = false;
 
 function notify(): void {
+  const snapshot: SharedAppState = { ...state };
   for (const fn of listeners) {
-    fn(state);
+    fn(snapshot);
   }
 }
 
 export function getStoreState(): SharedAppState {
-  return state;
+  return { ...state };
 }
 
 export function subscribeStore(fn: Listener): () => void {
   listeners.add(fn);
-  fn(state);
+  fn({ ...state });
   return () => {
     listeners.delete(fn);
   };
