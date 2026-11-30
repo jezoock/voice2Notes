@@ -465,3 +465,31 @@ export interface VaultAudioData {
   size_bytes: number;
   base64: string;
 }
+
+export type DockerControlAction = 'start' | 'stop' | 'restart' | 'update' | 'remove';
+
+export interface DockerFreeLlmStatus {
+  supported: boolean;
+  docker_installed: boolean;
+  docker_version: string | null;
+  docker_running: boolean;
+  compose_available: boolean;
+  compose_dir: string;
+  compose_exists: boolean;
+  container_exists: boolean;
+  container_running: boolean;
+  container_status: string;
+  image: string;
+  port: number;
+  host_bind: string;
+  api_base_url: string;
+  dashboard_url: string;
+  api_healthy: boolean;
+  error: string | null;
+}
+
+export interface DockerActionReport {
+  status: DockerFreeLlmStatus;
+  output: string;
+  updated_config: AppConfig | null;
+}

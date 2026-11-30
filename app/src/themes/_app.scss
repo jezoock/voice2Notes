@@ -732,3 +732,72 @@ ds-block.v2n-card {
   justify-content: flex-end;
   margin-top: 0.75rem;
 }
+
+// ============================================================================
+// Onglets Paramètres (ds-panel-group type="tab") & Gestionnaire Docker
+// ============================================================================
+.v2n-settings-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.9rem 1.15rem;
+  border: 1px solid var(--ds-color-gray-light);
+  border-radius: 0.75rem;
+  background: var(--ds-color-gray-lightest);
+}
+
+.v2n-settings-tabs {
+  gap: 0.2rem 0.35rem;
+
+  > ds-panel {
+    --ds-panel-title-font-size: 0.9rem;
+    --ds-panel-transition-duration: 0.16s;
+  }
+
+  > ds-panel > .ds-panel__title {
+    margin-bottom: 1rem;
+    padding: 0.55rem 0.9rem;
+    border-radius: 0.5rem 0.5rem 0 0;
+  }
+
+  .v2n-tab-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    white-space: nowrap;
+  }
+}
+
+.v2n-docker-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 0.65rem;
+}
+
+.v2n-docker-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--ds-color-gray-light);
+  border-radius: 0.6rem;
+  background: var(--ds-color-gray-lighter);
+}
+
+.v2n-logs-box {
+  max-height: 280px;
+  overflow: auto;
+  margin: 0;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--ds-color-gray-light);
+  border-radius: 0.55rem;
+  background: var(--ds-color-gray-white);
+  color: var(--ds-color-gray-darker);
+  font-family: ui-monospace, SFMono-Regular, Consolas, Menlo, monospace;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

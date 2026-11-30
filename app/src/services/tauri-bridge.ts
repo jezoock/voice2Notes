@@ -9,6 +9,9 @@ import type {
   ConflictDetail,
   ConflictResolution,
   DictationSession,
+  DockerActionReport,
+  DockerControlAction,
+  DockerFreeLlmStatus,
   ExternalLlmSource,
   FinishSessionResponse,
   GitCommitSummary,
@@ -900,4 +903,89 @@ export async function pickVaultFolder(): Promise<string | null> {
     return invoke<string | null>('pick_vault_folder');
   }
   return null;
+}
+
+export async function dockerFreeLlmStatus(): Promise<DockerFreeLlmStatus> {
+  if (isTauriRuntime()) {
+    return invoke<DockerFreeLlmStatus>('docker_freellmapi_status');
+  }
+  return {
+    supported: true,
+    docker_installed: true,
+    docker_version: 'Docker version 27.0.0 (aperçu)',
+    docker_running: true,
+    compose_available: true,
+    compose_dir: './freellmapi',
+    compose_exists: false,
+    container_exists: false,
+    container_running: false,
+    container_status: 'Non installé',
+    image: 'ghcr.io/tashfeenahmed/freellmapi:latest',
+    port: 3001,
+    host_bind: '127.0.0.1',
+    api_base_url: 'http://127.0.0.1:3001/v1',
+    dashboard_url: 'http://127.0.0.1:3001',
+    api_healthy: false,
+    error: null,
+  };
+}
+
+export async function dockerFreeLlmInstall(
+  port = 3001,
+  exposeLan = false,
+  autoConfigureApp = true,
+): Promise<DockerActionReport> {
+  if (isTauriRuntime()) {
+    return invoke<DockerActionReport>('docker_freellmapi_install', {
+      port,
+      exposeLan,
+      autoConfigureApp,
+    });
+  }
+  const status = await dockerFreeLlmStatus();
+  return {
+    status: {
+      ...status,
+      compose_exists: true,
+      container_exists: true,
+      container_running: true,
+      container_status: 'Up 5 seconds (healthy)',
+      port,
+      host_bind: exposeLan ? '0.0.0.0' : '127.0.0.1',
+      api_base_url: `http://127.0.0.1:${port}/v1`,
+      dashboard_url: `http://127.0.0.1:${port}`,
+      api_healthy: true,
+    },
+    output: 'Container voice2notes-freellmapi Started (mode aperçu)',
+    updated_config: null,
+  };
+}
+
+export async function dockerFreeLlmControl(
+  action: DockerControlAction,
+  removeVolume = false,
+): Promise<DockerActionReport> {
+  if (isTauriRuntime()) {
+    return invoke<DockerActionReport>('docker_freellmapi_control', {
+      action,
+      removeVolume,
+    });
+  }
+  const status = await dockerFreeLlmStatus();
+  return { status, output: `Action ${action} simulée`, updated_config: null };
+}
+
+export async function dockerFreeLlmLogs(tail = 80): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>('docker_freellmapi_logs', { tail });
+  }
+  return '[aperçu] FreeLLMAPI prêt sur http://127.0.0.1:3001';
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('open_external_url', { url });
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
 }

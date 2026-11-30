@@ -1,5 +1,10 @@
 import { Component, State, h } from '@stencil/core';
 import {
+  dockerFreeLlmControl,
+  dockerFreeLlmInstall,
+  dockerFreeLlmLogs,
+  dockerFreeLlmStatus,
+  openExternalUrl,
   openVaultInExplorer,
   pickVaultFolder,
   probeLlmInstances,
@@ -26,11 +31,15 @@ import {
 import type {
   AppConfig,
   BackupTargetConfig,
+  DockerControlAction,
+  DockerFreeLlmStatus,
   ExternalLlmSource,
   InstanceDiagnostic,
   LlmProbeReport,
   MultiSyncReport,
 } from '../../types';
+
+type SettingsTab = 'git' | 'local-ai' | 'external-ai' | 'usage' | 'voice-app';
 
 interface ExternalSourcePreset {
   key: string;
@@ -39,6 +48,8 @@ interface ExternalSourcePreset {
   base_url: string;
   model_override: string;
 }
+
+const DOCKER_DESKTOP_URL = 'https://www.docker.com/products/docker-desktop/';
 
 const PRESETS: ExternalSourcePreset[] = [
   {
@@ -115,6 +126,8 @@ function formatDate(iso: string | null): string {
 export class V2nSettings {
   @State() shared: SharedAppState = getStoreState();
   @State() draft: AppConfig | null = null;
+  @State() activeTab: SettingsTab = 'git';
+
   @State() probeReport: LlmProbeReport | null = null;
   @State() singleProbes: Record<string, InstanceDiagnostic> = {};
   @State() probingSourceId: string | null = null;
@@ -122,6 +135,15 @@ export class V2nSettings {
   @State() saving = false;
   @State() syncing = false;
   @State() lastSyncReport: MultiSyncReport | null = null;
+
+  @State() dockerStatus: DockerFreeLlmStatus | null = null;
+  @State() dockerLoading = false;
+  @State() dockerBusyAction: string | null = null;
+  @State() dockerPort = 3001;
+  @State() dockerExposeLan = false;
+  @State() dockerAutoConfigure = true;
+  @State() dockerOutput: string | null = null;
+  @State() dockerLogs: string | null = null;
 
   private unsubscribe?: () => void;
 
@@ -136,10 +158,24 @@ export class V2nSettings {
     if (this.shared.config) {
       this.draft = structuredClone(this.shared.config);
     }
+    if (isDesktopPlatform()) {
+      void this.refreshDockerStatus(true);
+    }
   }
 
   disconnectedCallback(): void {
     this.unsubscribe?.();
+  }
+
+  private selectTab(tab: SettingsTab, ev?: Event): void {
+    if (ev && ev.target !== ev.currentTarget) return;
+    this.activeTab = tab;
+    if (tab === 'local-ai' && isDesktopPlatform() && !this.dockerStatus && !this.dockerLoading) {
+      void this.refreshDockerStatus(true);
+    }
+    if (tab === 'usage') {
+      void refreshLlmUsage();
+    }
   }
 
   private patchDraft(mutator: (cfg: AppConfig) => void): void {
@@ -188,9 +224,131 @@ export class V2nSettings {
     });
   }
 
+  private async refreshDockerStatus(syncInputs = false): Promise<void> {
+    this.dockerLoading = true;
+    try {
+      const st = await dockerFreeLlmStatus();
+      this.dockerStatus = st;
+      if (syncInputs) {
+        this.dockerPort = st.port || 3001;
+        this.dockerExposeLan = st.host_bind === '0.0.0.0';
+      }
+    } catch (err) {
+      showToast(`Erreur diagnostic Docker : ${String(err)}`, 'error');
+    } finally {
+      this.dockerLoading = false;
+    }
+  }
+
+  private async handleDockerInstall(): Promise<void> {
+    if (this.dockerPort < 1024 || this.dockerPort > 65535) {
+      showToast('Choisis un port compris entre 1024 et 65535 (ex: 3001)', 'warning');
+      return;
+    }
+    this.dockerBusyAction = 'install';
+    this.dockerOutput = null;
+    try {
+      const report = await dockerFreeLlmInstall(
+        this.dockerPort,
+        this.dockerExposeLan,
+        this.dockerAutoConfigure,
+      );
+      this.dockerStatus = report.status;
+      this.dockerOutput = report.output || null;
+      if (report.updated_config) {
+        this.draft = structuredClone(report.updated_config);
+        setConfigState(report.updated_config, null);
+      }
+      await refreshStatus();
+      showToast(
+        report.status.api_healthy
+          ? `FreeLLMAPI démarré dans Docker sur le port ${report.status.port} !`
+          : `Conteneur FreeLLMAPI lancé (port ${report.status.port}) — démarrage en cours…`,
+        report.status.api_healthy ? 'success' : 'warning',
+      );
+    } catch (err) {
+      this.dockerOutput = String(err);
+      showToast(`Installation Docker impossible : ${String(err)}`, 'error');
+    } finally {
+      this.dockerBusyAction = null;
+    }
+  }
+
+  private async handleDockerControl(
+    action: DockerControlAction,
+    removeVolume = false,
+  ): Promise<void> {
+    if (action === 'remove') {
+      const ok = await confirmAction({
+        title: removeVolume
+          ? 'Supprimer FreeLLMAPI et ses données ?'
+          : 'Supprimer le conteneur FreeLLMAPI ?',
+        message: removeVolume
+          ? 'Le conteneur ET le volume Docker (clés API FreeLLMAPI) seront définitivement supprimés.'
+          : 'Le conteneur Docker sera supprimé, mais tes clés enregistrées dans le volume freellmapi-data seront conservées.',
+        confirmLabel: 'Supprimer',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+
+    this.dockerBusyAction = action;
+    this.dockerOutput = null;
+    try {
+      const report = await dockerFreeLlmControl(action, removeVolume);
+      this.dockerStatus = report.status;
+      this.dockerOutput = report.output || null;
+      await refreshStatus();
+      const labels: Record<DockerControlAction, string> = {
+        start: 'FreeLLMAPI démarré',
+        stop: 'FreeLLMAPI arrêté',
+        restart: 'FreeLLMAPI redémarré',
+        update: 'Image FreeLLMAPI mise à jour',
+        remove: 'Conteneur FreeLLMAPI supprimé',
+      };
+      showToast(labels[action], 'success');
+    } catch (err) {
+      this.dockerOutput = String(err);
+      showToast(`Erreur Docker (${action}) : ${String(err)}`, 'error');
+    } finally {
+      this.dockerBusyAction = null;
+    }
+  }
+
+  private async handleLoadDockerLogs(): Promise<void> {
+    this.dockerBusyAction = 'logs';
+    try {
+      const logs = await dockerFreeLlmLogs(100);
+      this.dockerLogs = logs || '(aucun log pour le moment)';
+    } catch (err) {
+      showToast(`Impossible de lire les logs : ${String(err)}`, 'error');
+    } finally {
+      this.dockerBusyAction = null;
+    }
+  }
+
+  private async handleOpenUrl(url: string): Promise<void> {
+    try {
+      await openExternalUrl(url);
+    } catch (err) {
+      showToast(`Impossible d'ouvrir le lien : ${String(err)}`, 'error');
+    }
+  }
+
   private async handleSave(ev?: Event): Promise<AppConfig | null> {
     ev?.preventDefault();
     if (!this.draft) return null;
+    if (!this.draft.vault_path.trim()) {
+      this.activeTab = 'git';
+      showToast('Le dossier local du dépôt Git est requis.', 'warning');
+      return null;
+    }
+    if (!this.draft.git_author.name.trim() || !this.draft.git_author.email.trim()) {
+      this.activeTab = 'git';
+      showToast("Le nom et l'email d'auteur Git sont requis.", 'warning');
+      return null;
+    }
+
     this.saving = true;
     try {
       const saved = await saveConfig(this.draft);
@@ -365,6 +523,282 @@ export class V2nSettings {
     );
   }
 
+  private renderDockerCard() {
+    const st = this.dockerStatus;
+    const busy = this.dockerBusyAction !== null;
+
+    return (
+      <ds-block section class="v2n-card" label="Installation et gestion Docker de FreeLLMAPI">
+        <div class="v2n-stack">
+          <div class="v2n-list-header">
+            <div>
+              <ds-title block>
+                <h2>FreeLLMAPI dans Docker (installation en 1 clic)</h2>
+              </ds-title>
+              <p class="v2n-muted">
+                Déploie l'image officielle <code>ghcr.io/tashfeenahmed/freellmapi:latest</code> dans
+                un conteneur Docker persistant, puis configure automatiquement voice2Notes dessus.
+              </p>
+            </div>
+            <div class="v2n-actions-row">
+              {st && (
+                <ds-badge
+                  type={
+                    st.api_healthy
+                      ? 'success'
+                      : st.container_running
+                        ? 'info'
+                        : st.docker_running
+                          ? 'warning'
+                          : 'error'
+                  }
+                >
+                  {st.api_healthy
+                    ? 'API Docker prête'
+                    : st.container_running
+                      ? 'Conteneur démarré'
+                      : st.docker_running
+                        ? 'Docker prêt'
+                        : st.docker_installed
+                          ? 'Docker arrêté'
+                          : 'Docker absent'}
+                </ds-badge>
+              )}
+              <ds-trigger
+                type="button"
+                mods="sm,stl-3"
+                disabled={this.dockerLoading || busy}
+                onClick={() => void this.refreshDockerStatus(false)}
+              >
+                <ds-icon type="arrows-cw"></ds-icon>
+                <span>{this.dockerLoading ? 'Vérification…' : 'Vérifier'}</span>
+              </ds-trigger>
+            </div>
+          </div>
+
+          {this.dockerLoading && !st ? (
+            <ds-loader label="Détection de Docker Desktop…" show-label></ds-loader>
+          ) : st ? (
+            <div class="v2n-stack">
+              <div class="v2n-docker-status-grid">
+                <div class="v2n-docker-tile">
+                  <span class="v2n-muted">Docker Engine</span>
+                  <strong>
+                    {st.docker_running
+                      ? 'Actif'
+                      : st.docker_installed
+                        ? 'Installé (arrêté)'
+                        : 'Non installé'}
+                  </strong>
+                  <small class="v2n-muted">{st.docker_version ?? 'Docker Desktop requis'}</small>
+                </div>
+                <div class="v2n-docker-tile">
+                  <span class="v2n-muted">Conteneur</span>
+                  <strong>{st.container_exists ? st.container_status : 'Non installé'}</strong>
+                  <small class="v2n-muted">voice2notes-freellmapi</small>
+                </div>
+                <div class="v2n-docker-tile">
+                  <span class="v2n-muted">Santé HTTP (/api/ping)</span>
+                  <strong>{st.api_healthy ? 'En ligne ✓' : 'Hors ligne'}</strong>
+                  <small class="v2n-muted">{st.api_base_url}</small>
+                </div>
+              </div>
+
+              {st.error && (
+                <ds-alert type="warning" heading="Prérequis Docker">
+                  <div class="v2n-stack">
+                    <span>{st.error}</span>
+                    {!st.docker_installed && (
+                      <div class="v2n-actions-row">
+                        <ds-trigger
+                          type="button"
+                          mods="sm,stl-2"
+                          onClick={() => void this.handleOpenUrl(DOCKER_DESKTOP_URL)}
+                        >
+                          <ds-icon type="upload-cloud"></ds-icon>
+                          <span>Télécharger Docker Desktop pour Windows</span>
+                        </ds-trigger>
+                      </div>
+                    )}
+                  </div>
+                </ds-alert>
+              )}
+
+              <div class="v2n-grid-2">
+                <ds-field
+                  label="Port local FreeLLMAPI"
+                  hint="Port exposé sur ce PC (défaut : 3001 → http://127.0.0.1:3001/v1)"
+                >
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    value={this.dockerPort}
+                    disabled={busy}
+                    onInput={(ev) => {
+                      const v = Number((ev.target as HTMLInputElement).value);
+                      if (Number.isFinite(v)) this.dockerPort = v;
+                    }}
+                  />
+                </ds-field>
+                <div class="v2n-stack">
+                  <label class="v2n-checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={this.dockerAutoConfigure}
+                      disabled={busy}
+                      onChange={(ev) =>
+                        (this.dockerAutoConfigure = (ev.target as HTMLInputElement).checked)
+                      }
+                    />
+                    <span>Configurer automatiquement voice2Notes sur ce conteneur</span>
+                  </label>
+                  <label class="v2n-checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={this.dockerExposeLan}
+                      disabled={busy}
+                      onChange={(ev) =>
+                        (this.dockerExposeLan = (ev.target as HTMLInputElement).checked)
+                      }
+                    />
+                    <span>Exposer aussi sur le réseau local (HOST_BIND=0.0.0.0)</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="v2n-actions-row">
+                <ds-trigger
+                  type="button"
+                  mods="sm,stl-1"
+                  disabled={busy || !st.docker_running || !st.compose_available}
+                  onClick={() => void this.handleDockerInstall()}
+                >
+                  <ds-icon type="play"></ds-icon>
+                  <span>
+                    {this.dockerBusyAction === 'install'
+                      ? 'Téléchargement & démarrage…'
+                      : st.container_exists
+                        ? 'Réinstaller / Appliquer le port'
+                        : 'Installer & Démarrer FreeLLMAPI'}
+                  </span>
+                </ds-trigger>
+
+                {st.container_exists && !st.container_running && (
+                  <ds-trigger
+                    type="button"
+                    mods="sm,stl-2"
+                    disabled={busy || !st.docker_running}
+                    onClick={() => void this.handleDockerControl('start')}
+                  >
+                    <ds-icon type="play"></ds-icon>
+                    <span>{this.dockerBusyAction === 'start' ? 'Démarrage…' : 'Démarrer'}</span>
+                  </ds-trigger>
+                )}
+
+                {st.container_running && (
+                  <ds-trigger
+                    type="button"
+                    mods="sm,stl-2"
+                    disabled={busy || !st.docker_running}
+                    onClick={() => void this.handleDockerControl('restart')}
+                  >
+                    <ds-icon type="arrows-cw"></ds-icon>
+                    <span>
+                      {this.dockerBusyAction === 'restart' ? 'Redémarrage…' : 'Redémarrer'}
+                    </span>
+                  </ds-trigger>
+                )}
+
+                {st.container_running && (
+                  <ds-trigger
+                    type="button"
+                    mods="sm,stl-3"
+                    disabled={busy || !st.docker_running}
+                    onClick={() => void this.handleDockerControl('stop')}
+                  >
+                    <ds-icon type="stop"></ds-icon>
+                    <span>{this.dockerBusyAction === 'stop' ? 'Arrêt…' : 'Arrêter'}</span>
+                  </ds-trigger>
+                )}
+
+                {st.compose_exists && (
+                  <ds-trigger
+                    type="button"
+                    mods="sm,stl-2"
+                    disabled={busy || !st.docker_running}
+                    onClick={() => void this.handleDockerControl('update')}
+                  >
+                    <ds-icon type="upload-cloud"></ds-icon>
+                    <span>
+                      {this.dockerBusyAction === 'update' ? 'Mise à jour…' : 'Mettre à jour'}
+                    </span>
+                  </ds-trigger>
+                )}
+
+                {(st.api_healthy || st.container_running) && (
+                  <ds-trigger
+                    type="button"
+                    mods="sm,stl-2"
+                    onClick={() => void this.handleOpenUrl(st.dashboard_url)}
+                  >
+                    <ds-icon type="eye"></ds-icon>
+                    <span>Ouvrir Dashboard ({st.dashboard_url})</span>
+                  </ds-trigger>
+                )}
+
+                {st.compose_exists && (
+                  <ds-trigger
+                    type="button"
+                    mods="sm,stl-3"
+                    disabled={busy}
+                    onClick={() => void this.handleLoadDockerLogs()}
+                  >
+                    <ds-icon type="doc"></ds-icon>
+                    <span>{this.dockerBusyAction === 'logs' ? 'Lecture…' : 'Voir les logs'}</span>
+                  </ds-trigger>
+                )}
+
+                {st.container_exists && (
+                  <ds-trigger
+                    type="button"
+                    mods="sm,stl-1,danger"
+                    disabled={busy || !st.docker_running}
+                    onClick={() => void this.handleDockerControl('remove', false)}
+                  >
+                    <ds-icon type="trash"></ds-icon>
+                    <span>Supprimer</span>
+                  </ds-trigger>
+                )}
+              </div>
+
+              <p class="v2n-muted">
+                <strong>Prochaine étape après démarrage :</strong> ouvre le Dashboard FreeLLMAPI,
+                ajoute au moins une clé gratuite (Groq, Gemini, OpenRouter…) dans <em>Keys</em>,
+                puis colle ta <strong>clé API unifiée</strong> dans le champ ci-dessous. Dossier
+                Docker Compose : <code>{st.compose_dir}</code>.
+              </p>
+
+              {this.dockerOutput && (
+                <ds-panel type="collapsible" expanded>
+                  <span slot="title">Sortie de la dernière opération Docker</span>
+                  <pre class="v2n-logs-box">{this.dockerOutput}</pre>
+                </ds-panel>
+              )}
+
+              {this.dockerLogs !== null && (
+                <ds-panel type="collapsible" expanded>
+                  <span slot="title">Logs du conteneur voice2notes-freellmapi</span>
+                  <pre class="v2n-logs-box">{this.dockerLogs}</pre>
+                </ds-panel>
+              )}
+            </div>
+          ) : null}
+        </div>
+      </ds-block>
+    );
+  }
+
   private renderUsageCard() {
     const usage = this.shared.llmUsage ?? {
       total_requests: 0,
@@ -514,7 +948,6 @@ export class V2nSettings {
               </div>
             </div>
           </ds-block>
-          {this.renderUsageCard()}
         </div>
       );
     }
@@ -538,764 +971,906 @@ export class V2nSettings {
     };
 
     return (
-      <div class="v2n-stack">
-        <form class="v2n-stack" onSubmit={(ev) => void this.handleSave(ev)}>
-          {/* 1. Dépôt Git de stockage */}
-          <ds-block section class="v2n-card" label="Dépôt Git de stockage">
-            <div class="v2n-stack">
-              <div class="v2n-list-header">
-                <div>
-                  <ds-title block>
-                    <h2>Dépôt Git de stockage (Local &amp; Remote)</h2>
-                  </ds-title>
-                  <p class="v2n-muted">
-                    Toutes tes notes Markdown et tes enregistrements sont versionnés en Git dans ce
-                    dossier et synchronisables avec ton dépôt distant (GitHub, GitLab, Gitea…).
-                  </p>
-                </div>
-                <ds-badge type={gitRemote.remote_url ? 'success' : 'neutral'}>
-                  {gitRemote.remote_url ? 'Remote configuré' : 'Local uniquement'}
-                </ds-badge>
-              </div>
+      <form class="v2n-stack" noValidate onSubmit={(ev) => void this.handleSave(ev)}>
+        <div class="v2n-settings-header">
+          <div>
+            <ds-title block>
+              <h1 id="v2n-settings-title">Paramètres</h1>
+            </ds-title>
+            <p class="v2n-muted">
+              Organisés par thème : Dépôt Git, FreeLLMAPI &amp; Docker, Sources IA externes,
+              Consommation et Voix.
+            </p>
+          </div>
+          <div class="v2n-actions-row">
+            <ds-trigger
+              type="button"
+              mods="sm,stl-2"
+              disabled={this.probing}
+              onClick={() => void this.handleProbeAll()}
+            >
+              <ds-icon type="arrows-cw"></ds-icon>
+              <span>{this.probing ? 'Test IA…' : 'Tester les LLM'}</span>
+            </ds-trigger>
+            <ds-trigger type="button" mods="sm,stl-1" disabled={this.saving}>
+              <button type="submit" disabled={this.saving}>
+                <ds-icon type="ok"></ds-icon>
+                <span>{this.saving ? 'Enregistrement…' : 'Enregistrer'}</span>
+              </button>
+            </ds-trigger>
+          </div>
+        </div>
 
-              <div class="v2n-path-row">
-                <ds-field label="Dossier local du dépôt Git (vault)">
-                  <input
-                    type="text"
-                    value={cfg.vault_path}
-                    required
-                    onInput={(ev) =>
-                      this.patchDraft(
-                        (c) => (c.vault_path = (ev.target as HTMLInputElement).value),
-                      )
-                    }
-                  />
-                </ds-field>
-                {desktop && (
+        <ds-panel-group
+          type="tab"
+          class="v2n-settings-tabs"
+          labelledby="v2n-settings-title"
+        >
+          {/* ONGLET 1 : Dépôt Git & Sync */}
+          <ds-panel
+            expanded={this.activeTab === 'git'}
+            onPanelShow={(ev) => this.selectTab('git', ev)}
+          >
+            <span slot="title" class="v2n-tab-title">
+              <ds-icon type="folder"></ds-icon>
+              <span>Dépôt Git &amp; Sync</span>
+            </span>
+
+            <div class="v2n-stack">
+              <ds-block section class="v2n-card" label="Dépôt Git de stockage">
+                <div class="v2n-stack">
+                  <div class="v2n-list-header">
+                    <div>
+                      <ds-title block>
+                        <h2>Dépôt Git de stockage (Local &amp; Remote)</h2>
+                      </ds-title>
+                      <p class="v2n-muted">
+                        Toutes tes notes Markdown et tes enregistrements sont versionnés en Git dans
+                        ce dossier et synchronisables avec ton dépôt distant (GitHub, GitLab,
+                        Gitea…).
+                      </p>
+                    </div>
+                    <ds-badge type={gitRemote.remote_url ? 'success' : 'neutral'}>
+                      {gitRemote.remote_url ? 'Remote configuré' : 'Local uniquement'}
+                    </ds-badge>
+                  </div>
+
+                  <div class="v2n-path-row">
+                    <ds-field label="Dossier local du dépôt Git (vault)">
+                      <input
+                        type="text"
+                        value={cfg.vault_path}
+                        onInput={(ev) =>
+                          this.patchDraft(
+                            (c) => (c.vault_path = (ev.target as HTMLInputElement).value),
+                          )
+                        }
+                      />
+                    </ds-field>
+                    {desktop && (
+                      <div class="v2n-actions-row">
+                        <ds-trigger
+                          type="button"
+                          mods="sm,stl-2"
+                          onClick={() => void this.handlePickFolder()}
+                        >
+                          <ds-icon type="folder"></ds-icon>
+                          <span>Parcourir…</span>
+                        </ds-trigger>
+                        <ds-trigger
+                          type="button"
+                          mods="sm,stl-3"
+                          onClick={() =>
+                            void openVaultInExplorer().catch((err) =>
+                              showToast(`Impossible d'ouvrir : ${String(err)}`, 'error'),
+                            )
+                          }
+                        >
+                          <ds-icon type="folder-open"></ds-icon>
+                          <span>Ouvrir</span>
+                        </ds-trigger>
+                      </div>
+                    )}
+                  </div>
+
+                  <ds-field label="URL du dépôt Git distant (HTTPS ou SSH)">
+                    <input
+                      type="text"
+                      value={gitRemote.remote_url}
+                      placeholder="https://github.com/utilisateur/mes-notes.git"
+                      onInput={(ev) => {
+                        const url = (ev.target as HTMLInputElement).value;
+                        this.patchDraft((c) => {
+                          c.sync.git_remote = url.trim()
+                            ? { ...gitRemote, remote_url: url }
+                            : null;
+                        });
+                      }}
+                    />
+                  </ds-field>
+
+                  <div class="v2n-grid-2">
+                    <ds-field label="Branche distante">
+                      <input
+                        type="text"
+                        value={gitRemote.branch}
+                        placeholder="main"
+                        onInput={(ev) => {
+                          const branch = (ev.target as HTMLInputElement).value;
+                          this.patchDraft((c) => {
+                            if (c.sync.git_remote) c.sync.git_remote.branch = branch || 'main';
+                          });
+                        }}
+                      />
+                    </ds-field>
+                    <ds-field label="Token d'accès HTTPS (PAT GitHub / GitLab)">
+                      <input
+                        type="password"
+                        value={gitRemote.auth_token ?? ''}
+                        autocomplete="off"
+                        placeholder="ghp_... (optionnel si dépôt public ou SSH)"
+                        onInput={(ev) => {
+                          const tok = (ev.target as HTMLInputElement).value;
+                          this.patchDraft((c) => {
+                            if (c.sync.git_remote) c.sync.git_remote.auth_token = tok || null;
+                          });
+                        }}
+                      />
+                    </ds-field>
+                  </div>
+
+                  <label class="v2n-checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={gitRemote.auto_push}
+                      onChange={(ev) => {
+                        const checked = (ev.target as HTMLInputElement).checked;
+                        this.patchDraft((c) => {
+                          if (c.sync.git_remote) c.sync.git_remote.auto_push = checked;
+                        });
+                      }}
+                    />
+                    <span>
+                      Pousser automatiquement vers le dépôt distant lors des synchronisations
+                    </span>
+                  </label>
+
+                  <div class="v2n-grid-2">
+                    <ds-field label="Auteur Git (nom)">
+                      <input
+                        type="text"
+                        value={cfg.git_author.name}
+                        onInput={(ev) =>
+                          this.patchDraft(
+                            (c) => (c.git_author.name = (ev.target as HTMLInputElement).value),
+                          )
+                        }
+                      />
+                    </ds-field>
+                    <ds-field label="Auteur Git (email)">
+                      <input
+                        type="email"
+                        value={cfg.git_author.email}
+                        onInput={(ev) =>
+                          this.patchDraft(
+                            (c) => (c.git_author.email = (ev.target as HTMLInputElement).value),
+                          )
+                        }
+                      />
+                    </ds-field>
+                  </div>
+
+                  <ds-panel type="collapsible">
+                    <span slot="title">Backup optionnel 1 : FTP (working tree Markdown)</span>
+                    <div class="v2n-stack">
+                      <label class="v2n-checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={ftp.enabled}
+                          onChange={(ev) =>
+                            this.patchBackupTarget('ftp_backup', {
+                              enabled: (ev.target as HTMLInputElement).checked,
+                            })
+                          }
+                        />
+                        <span>Activer le backup FTP</span>
+                      </label>
+                      <div class="v2n-grid-2">
+                        <ds-field label="Hôte:Port FTP">
+                          <input
+                            type="text"
+                            value={ftp.endpoint}
+                            placeholder="192.168.1.50:21"
+                            onInput={(ev) =>
+                              this.patchBackupTarget('ftp_backup', {
+                                endpoint: (ev.target as HTMLInputElement).value,
+                              })
+                            }
+                          />
+                        </ds-field>
+                        <ds-field label="Répertoire distant">
+                          <input
+                            type="text"
+                            value={ftp.remote_dir}
+                            onInput={(ev) =>
+                              this.patchBackupTarget('ftp_backup', {
+                                remote_dir: (ev.target as HTMLInputElement).value,
+                              })
+                            }
+                          />
+                        </ds-field>
+                      </div>
+                      <div class="v2n-grid-2">
+                        <ds-field label="Utilisateur FTP">
+                          <input
+                            type="text"
+                            value={ftp.username ?? ''}
+                            onInput={(ev) =>
+                              this.patchBackupTarget('ftp_backup', {
+                                username: (ev.target as HTMLInputElement).value || null,
+                              })
+                            }
+                          />
+                        </ds-field>
+                        <ds-field label="Mot de passe FTP">
+                          <input
+                            type="password"
+                            value={ftp.secret ?? ''}
+                            autocomplete="off"
+                            onInput={(ev) =>
+                              this.patchBackupTarget('ftp_backup', {
+                                secret: (ev.target as HTMLInputElement).value || null,
+                              })
+                            }
+                          />
+                        </ds-field>
+                      </div>
+                    </div>
+                  </ds-panel>
+
+                  <ds-panel type="collapsible">
+                    <span slot="title">Backup optionnel 2 : Google Drive</span>
+                    <div class="v2n-stack">
+                      <label class="v2n-checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={gdrive.enabled}
+                          onChange={(ev) =>
+                            this.patchBackupTarget('google_drive_backup', {
+                              enabled: (ev.target as HTMLInputElement).checked,
+                            })
+                          }
+                        />
+                        <span>Activer le backup Google Drive</span>
+                      </label>
+                      <div class="v2n-grid-2">
+                        <ds-field label="ID du dossier Google Drive">
+                          <input
+                            type="text"
+                            value={gdrive.endpoint}
+                            placeholder="1A2b3C..."
+                            onInput={(ev) =>
+                              this.patchBackupTarget('google_drive_backup', {
+                                endpoint: (ev.target as HTMLInputElement).value,
+                              })
+                            }
+                          />
+                        </ds-field>
+                        <ds-field label="Jeton OAuth2 Drive">
+                          <input
+                            type="password"
+                            value={gdrive.secret ?? ''}
+                            autocomplete="off"
+                            onInput={(ev) =>
+                              this.patchBackupTarget('google_drive_backup', {
+                                secret: (ev.target as HTMLInputElement).value || null,
+                              })
+                            }
+                          />
+                        </ds-field>
+                      </div>
+                    </div>
+                  </ds-panel>
+
                   <div class="v2n-actions-row">
                     <ds-trigger
                       type="button"
                       mods="sm,stl-2"
-                      onClick={() => void this.handlePickFolder()}
+                      disabled={this.syncing}
+                      onClick={() => void this.handleSync()}
                     >
-                      <ds-icon type="folder"></ds-icon>
-                      <span>Parcourir…</span>
+                      <ds-icon type="upload-cloud"></ds-icon>
+                      <span>
+                        {this.syncing ? 'Synchronisation…' : 'Synchroniser le dépôt maintenant'}
+                      </span>
                     </ds-trigger>
-                    <ds-trigger
+                  </div>
+
+                  {this.lastSyncReport && (
+                    <ds-alert
+                      type={this.lastSyncReport.warnings.length > 0 ? 'warning' : 'success'}
+                      heading="Dernière synchronisation"
+                    >
+                      {[
+                        this.lastSyncReport.primary
+                          ? `Git : ${this.lastSyncReport.primary.pulled_files} reçu(s), ${this.lastSyncReport.primary.pushed_files} envoyé(s), ${this.lastSyncReport.primary.conflicts.length} conflit(s).`
+                          : 'Mode local uniquement.',
+                        ...this.lastSyncReport.backups.map(
+                          (b) =>
+                            `${b.backend} : ${b.pushed_files} envoyé(s), ${b.pulled_files} reçu(s).`,
+                        ),
+                        ...this.lastSyncReport.warnings,
+                      ].join(' ')}
+                    </ds-alert>
+                  )}
+                </div>
+              </ds-block>
+            </div>
+          </ds-panel>
+
+          {/* ONGLET 2 : FreeLLMAPI & Docker */}
+          <ds-panel
+            expanded={this.activeTab === 'local-ai'}
+            onPanelShow={(ev) => this.selectTab('local-ai', ev)}
+          >
+            <span slot="title" class="v2n-tab-title">
+              <ds-icon type="sliders"></ds-icon>
+              <span>FreeLLMAPI &amp; Docker</span>
+            </span>
+
+            <div class="v2n-stack">
+              {desktop && this.renderDockerCard()}
+
+              <ds-block section class="v2n-card" label="Connexion FreeLLMAPI locale">
+                <div class="v2n-stack">
+                  <ds-title block>
+                    <h2>Connexion FreeLLMAPI locale (instance primaire)</h2>
+                  </ds-title>
+                  <p class="v2n-muted">
+                    Routeur local compatible OpenAI : utilise le conteneur Docker ci-dessus (port{' '}
+                    <code>3001</code>) ou l'application FreeLLMAPI Desktop Windows (port{' '}
+                    <code>31415</code>), ou désactive-le pour n'utiliser que des sources externes.
+                  </p>
+
+                  <div class="v2n-actions-row">
+                    <label class="v2n-checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={cfg.llm.primary_local.enabled}
+                        onChange={(ev) =>
+                          this.patchDraft(
+                            (c) =>
+                              (c.llm.primary_local.enabled = (
+                                ev.target as HTMLInputElement
+                              ).checked),
+                          )
+                        }
+                      />
+                      <span>Activer l'instance locale</span>
+                    </label>
+                    <button
                       type="button"
-                      mods="sm,stl-3"
+                      class="v2n-chip"
                       onClick={() =>
-                        void openVaultInExplorer().catch((err) =>
-                          showToast(`Impossible d'ouvrir : ${String(err)}`, 'error'),
+                        this.patchDraft(
+                          (c) => (c.llm.primary_local.base_url = 'http://127.0.0.1:3001/v1'),
                         )
                       }
                     >
-                      <ds-icon type="folder-open"></ds-icon>
-                      <span>Ouvrir</span>
-                    </ds-trigger>
-                  </div>
-                )}
-              </div>
-
-              <ds-field label="URL du dépôt Git distant (HTTPS ou SSH)">
-                <input
-                  type="text"
-                  value={gitRemote.remote_url}
-                  placeholder="https://github.com/utilisateur/mes-notes.git"
-                  onInput={(ev) => {
-                    const url = (ev.target as HTMLInputElement).value;
-                    this.patchDraft((c) => {
-                      c.sync.git_remote = url.trim()
-                        ? { ...gitRemote, remote_url: url }
-                        : null;
-                    });
-                  }}
-                />
-              </ds-field>
-
-              <div class="v2n-grid-2">
-                <ds-field label="Branche distante">
-                  <input
-                    type="text"
-                    value={gitRemote.branch}
-                    placeholder="main"
-                    onInput={(ev) => {
-                      const branch = (ev.target as HTMLInputElement).value;
-                      this.patchDraft((c) => {
-                        if (c.sync.git_remote) c.sync.git_remote.branch = branch || 'main';
-                      });
-                    }}
-                  />
-                </ds-field>
-                <ds-field label="Token d'accès HTTPS (PAT GitHub / GitLab)">
-                  <input
-                    type="password"
-                    value={gitRemote.auth_token ?? ''}
-                    autocomplete="off"
-                    placeholder="ghp_... (optionnel si dépôt public ou SSH)"
-                    onInput={(ev) => {
-                      const tok = (ev.target as HTMLInputElement).value;
-                      this.patchDraft((c) => {
-                        if (c.sync.git_remote) c.sync.git_remote.auth_token = tok || null;
-                      });
-                    }}
-                  />
-                </ds-field>
-              </div>
-
-              <label class="v2n-checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={gitRemote.auto_push}
-                  onChange={(ev) => {
-                    const checked = (ev.target as HTMLInputElement).checked;
-                    this.patchDraft((c) => {
-                      if (c.sync.git_remote) c.sync.git_remote.auto_push = checked;
-                    });
-                  }}
-                />
-                <span>Pousser automatiquement vers le dépôt distant lors des synchronisations</span>
-              </label>
-
-              <div class="v2n-grid-2">
-                <ds-field label="Auteur Git (nom)">
-                  <input
-                    type="text"
-                    value={cfg.git_author.name}
-                    required
-                    onInput={(ev) =>
-                      this.patchDraft(
-                        (c) => (c.git_author.name = (ev.target as HTMLInputElement).value),
-                      )
-                    }
-                  />
-                </ds-field>
-                <ds-field label="Auteur Git (email)">
-                  <input
-                    type="email"
-                    value={cfg.git_author.email}
-                    required
-                    onInput={(ev) =>
-                      this.patchDraft(
-                        (c) => (c.git_author.email = (ev.target as HTMLInputElement).value),
-                      )
-                    }
-                  />
-                </ds-field>
-              </div>
-
-              <ds-panel type="collapsible">
-                <span slot="title">Backup optionnel 1 : FTP (working tree Markdown)</span>
-                <div class="v2n-stack">
-                  <label class="v2n-checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={ftp.enabled}
-                      onChange={(ev) =>
-                        this.patchBackupTarget('ftp_backup', {
-                          enabled: (ev.target as HTMLInputElement).checked,
-                        })
+                      Port Docker (3001)
+                    </button>
+                    <button
+                      type="button"
+                      class="v2n-chip"
+                      onClick={() =>
+                        this.patchDraft(
+                          (c) => (c.llm.primary_local.base_url = 'http://127.0.0.1:31415/v1'),
+                        )
                       }
-                    />
-                    <span>Activer le backup FTP</span>
-                  </label>
-                  <div class="v2n-grid-2">
-                    <ds-field label="Hôte:Port FTP">
-                      <input
-                        type="text"
-                        value={ftp.endpoint}
-                        placeholder="192.168.1.50:21"
-                        onInput={(ev) =>
-                          this.patchBackupTarget('ftp_backup', {
-                            endpoint: (ev.target as HTMLInputElement).value,
-                          })
-                        }
-                      />
-                    </ds-field>
-                    <ds-field label="Répertoire distant">
-                      <input
-                        type="text"
-                        value={ftp.remote_dir}
-                        onInput={(ev) =>
-                          this.patchBackupTarget('ftp_backup', {
-                            remote_dir: (ev.target as HTMLInputElement).value,
-                          })
-                        }
-                      />
-                    </ds-field>
+                    >
+                      Port Desktop Windows (31415)
+                    </button>
                   </div>
+
                   <div class="v2n-grid-2">
-                    <ds-field label="Utilisateur FTP">
+                    <ds-field label="URL locale (/v1)">
                       <input
-                        type="text"
-                        value={ftp.username ?? ''}
+                        type="url"
+                        value={cfg.llm.primary_local.base_url}
                         onInput={(ev) =>
-                          this.patchBackupTarget('ftp_backup', {
-                            username: (ev.target as HTMLInputElement).value || null,
-                          })
+                          this.patchDraft(
+                            (c) =>
+                              (c.llm.primary_local.base_url = (
+                                ev.target as HTMLInputElement
+                              ).value),
+                          )
                         }
                       />
                     </ds-field>
-                    <ds-field label="Mot de passe FTP">
+                    <ds-field label="Clé API unifiée (locale)">
                       <input
                         type="password"
-                        value={ftp.secret ?? ''}
+                        value={cfg.llm.primary_local.api_key}
                         autocomplete="off"
+                        placeholder="Clé unifiée affichée dans le Dashboard FreeLLMAPI"
                         onInput={(ev) =>
-                          this.patchBackupTarget('ftp_backup', {
-                            secret: (ev.target as HTMLInputElement).value || null,
-                          })
+                          this.patchDraft(
+                            (c) =>
+                              (c.llm.primary_local.api_key = (ev.target as HTMLInputElement).value),
+                          )
                         }
                       />
                     </ds-field>
                   </div>
-                </div>
-              </ds-panel>
 
-              <ds-panel type="collapsible">
-                <span slot="title">Backup optionnel 2 : Google Drive</span>
-                <div class="v2n-stack">
-                  <label class="v2n-checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={gdrive.enabled}
-                      onChange={(ev) =>
-                        this.patchBackupTarget('google_drive_backup', {
-                          enabled: (ev.target as HTMLInputElement).checked,
-                        })
-                      }
-                    />
-                    <span>Activer le backup Google Drive</span>
-                  </label>
                   <div class="v2n-grid-2">
-                    <ds-field label="ID du dossier Google Drive">
+                    <ds-field label="Stratégie / modèle par défaut">
                       <input
                         type="text"
-                        value={gdrive.endpoint}
-                        placeholder="1A2b3C..."
-                        onInput={(ev) =>
-                          this.patchBackupTarget('google_drive_backup', {
-                            endpoint: (ev.target as HTMLInputElement).value,
-                          })
-                        }
+                        value={cfg.agent.model}
+                        onInput={(ev) => {
+                          const m = (ev.target as HTMLInputElement).value;
+                          this.patchDraft((c) => {
+                            c.agent.model = m;
+                            c.llm.competency.default_model = m;
+                          });
+                        }}
                       />
                     </ds-field>
-                    <ds-field label="Jeton OAuth2 Drive">
+                    <ds-field label="Cooldown failover (secondes)">
                       <input
-                        type="password"
-                        value={gdrive.secret ?? ''}
-                        autocomplete="off"
+                        type="number"
+                        min={5}
+                        max={3600}
+                        value={cfg.llm.primary_cooldown_secs}
                         onInput={(ev) =>
-                          this.patchBackupTarget('google_drive_backup', {
-                            secret: (ev.target as HTMLInputElement).value || null,
-                          })
+                          this.patchDraft(
+                            (c) =>
+                              (c.llm.primary_cooldown_secs = Math.max(
+                                5,
+                                Number((ev.target as HTMLInputElement).value) || 60,
+                              )),
+                          )
                         }
                       />
                     </ds-field>
                   </div>
-                </div>
-              </ds-panel>
 
-              <div class="v2n-actions-row">
-                <ds-trigger
-                  type="button"
-                  mods="sm,stl-2"
-                  disabled={this.syncing}
-                  onClick={() => void this.handleSync()}
-                >
-                  <ds-icon type="upload-cloud"></ds-icon>
-                  <span>
-                    {this.syncing ? 'Synchronisation…' : 'Synchroniser le dépôt maintenant'}
-                  </span>
-                </ds-trigger>
-              </div>
-
-              {this.lastSyncReport && (
-                <ds-alert
-                  type={this.lastSyncReport.warnings.length > 0 ? 'warning' : 'success'}
-                  heading="Dernière synchronisation"
-                >
-                  {[
-                    this.lastSyncReport.primary
-                      ? `Git : ${this.lastSyncReport.primary.pulled_files} reçu(s), ${this.lastSyncReport.primary.pushed_files} envoyé(s), ${this.lastSyncReport.primary.conflicts.length} conflit(s).`
-                      : 'Mode local uniquement.',
-                    ...this.lastSyncReport.backups.map(
-                      (b) => `${b.backend} : ${b.pushed_files} envoyé(s), ${b.pulled_files} reçu(s).`,
-                    ),
-                    ...this.lastSyncReport.warnings,
-                  ].join(' ')}
-                </ds-alert>
-              )}
-            </div>
-          </ds-block>
-
-          {/* 2. FreeLLMAPI Local & Sources Externes */}
-          <ds-block section class="v2n-card" label="FreeLLMAPI et sources LLM externes">
-            <div class="v2n-stack">
-              <ds-title block>
-                <h2>FreeLLMAPI — Instance Locale (ce PC)</h2>
-              </ds-title>
-              <p class="v2n-muted">
-                Routeur local compatible OpenAI : installe l'app FreeLLMAPI Desktop Windows (port{' '}
-                <code>31415</code>) ou Docker (port <code>3001</code>), ou désactive-le pour
-                n'utiliser que des sources externes ci-dessous.
-              </p>
-
-              <div class="v2n-actions-row">
-                <label class="v2n-checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={cfg.llm.primary_local.enabled}
-                    onChange={(ev) =>
-                      this.patchDraft(
-                        (c) =>
-                          (c.llm.primary_local.enabled = (ev.target as HTMLInputElement).checked),
-                      )
-                    }
-                  />
-                  <span>Activer l'instance locale</span>
-                </label>
-                <button
-                  type="button"
-                  class="v2n-chip"
-                  onClick={() =>
-                    this.patchDraft(
-                      (c) => (c.llm.primary_local.base_url = 'http://127.0.0.1:31415/v1'),
-                    )
-                  }
-                >
-                  Port Desktop Windows (31415)
-                </button>
-                <button
-                  type="button"
-                  class="v2n-chip"
-                  onClick={() =>
-                    this.patchDraft(
-                      (c) => (c.llm.primary_local.base_url = 'http://127.0.0.1:3001/v1'),
-                    )
-                  }
-                >
-                  Port Docker (3001)
-                </button>
-              </div>
-
-              <div class="v2n-grid-2">
-                <ds-field label="URL locale (/v1)">
-                  <input
-                    type="url"
-                    value={cfg.llm.primary_local.base_url}
-                    required
-                    onInput={(ev) =>
-                      this.patchDraft(
-                        (c) =>
-                          (c.llm.primary_local.base_url = (ev.target as HTMLInputElement).value),
-                      )
-                    }
-                  />
-                </ds-field>
-                <ds-field label="Clé API unifiée (locale)">
-                  <input
-                    type="password"
-                    value={cfg.llm.primary_local.api_key}
-                    autocomplete="off"
-                    placeholder="Clé affichée dans le tray FreeLLMAPI"
-                    onInput={(ev) =>
-                      this.patchDraft(
-                        (c) =>
-                          (c.llm.primary_local.api_key = (ev.target as HTMLInputElement).value),
-                      )
-                    }
-                  />
-                </ds-field>
-              </div>
-
-              <div class="v2n-grid-2">
-                <ds-field label="Stratégie / modèle par défaut">
-                  <input
-                    type="text"
-                    value={cfg.agent.model}
-                    onInput={(ev) => {
-                      const m = (ev.target as HTMLInputElement).value;
-                      this.patchDraft((c) => {
-                        c.agent.model = m;
-                        c.llm.competency.default_model = m;
-                      });
-                    }}
-                  />
-                </ds-field>
-                <ds-field label="Cooldown failover (secondes)">
-                  <input
-                    type="number"
-                    min={5}
-                    max={3600}
-                    value={cfg.llm.primary_cooldown_secs}
-                    onInput={(ev) =>
-                      this.patchDraft(
-                        (c) =>
-                          (c.llm.primary_cooldown_secs = Math.max(
-                            5,
-                            Number((ev.target as HTMLInputElement).value) || 60,
-                          )),
-                      )
-                    }
-                  />
-                </ds-field>
-              </div>
-
-              <ds-field label="Modèles compétents attendus (optionnel, séparés par virgule)">
-                <input
-                  type="text"
-                  value={cfg.llm.competency.preferred_model_patterns.join(', ')}
-                  placeholder="Vide = tout modèle prêt convient (ex: gemini, llama-3.3-70b, qwen)"
-                  onInput={(ev) => {
-                    const list = (ev.target as HTMLInputElement).value
-                      .split(',')
-                      .map((s) => s.trim())
-                      .filter(Boolean);
-                    this.patchDraft((c) => {
-                      c.llm.competency.preferred_model_patterns = list;
-                    });
-                  }}
-                />
-              </ds-field>
-
-              <hr class="v2n-divider" />
-
-              <ds-title block>
-                <h2>Sources FreeLLMAPI &amp; Fournisseurs Externes ({externals.length})</h2>
-              </ds-title>
-              <p class="v2n-muted">
-                Chaque source externe est interrogée dans son ordre de priorité si l'instance locale
-                est absente ou saturée (HTTP 429). Tu peux connecter un serveur FreeLLMAPI distant
-                ou directement Groq, OpenRouter, Gemini, Mistral, Ollama…
-              </p>
-
-              <div class="v2n-chip-row" aria-label="Ajouter une source externe">
-                {PRESETS.map((p) => (
-                  <button
-                    type="button"
-                    class="v2n-chip"
-                    key={p.key}
-                    onClick={() => this.addPreset(p)}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-
-              {externals.length > 0 ? (
-                <div class="v2n-stack">
-                  {externals.map((src, idx) => {
-                    const diag =
-                      this.singleProbes[src.id] ??
-                      this.probeReport?.externals.find((e) => e.id === src.id)?.diagnostic;
-                    return (
-                      <div class="v2n-subform" key={src.id}>
-                        <div class="v2n-list-header">
-                          <div class="v2n-actions-row">
-                            <ds-badge type="info">#{idx + 1}</ds-badge>
-                            <label class="v2n-checkbox-row">
-                              <input
-                                type="checkbox"
-                                checked={src.enabled}
-                                onChange={(ev) =>
-                                  this.patchDraft((c) => {
-                                    const target = c.llm.external_sources?.find(
-                                      (x) => x.id === src.id,
-                                    );
-                                    if (target)
-                                      target.enabled = (ev.target as HTMLInputElement).checked;
-                                  })
-                                }
-                              />
-                              <strong>{src.name || 'Source externe'}</strong>
-                            </label>
-                          </div>
-                          <div class="v2n-actions-row">
-                            <ds-trigger
-                              type="button"
-                              mods="xs,stl-2"
-                              disabled={this.probingSourceId === src.id}
-                              onClick={() => void this.handleProbeSingle(src)}
-                            >
-                              <ds-icon type="arrows-cw"></ds-icon>
-                              <span>{this.probingSourceId === src.id ? 'Test…' : 'Tester'}</span>
-                            </ds-trigger>
-                            <ds-trigger
-                              type="button"
-                              mods="xs,stl-3"
-                              disabled={idx === 0}
-                              label="Monter"
-                              onClick={() => this.moveExternal(src.id, -1)}
-                            >
-                              <ds-icon type="up"></ds-icon>
-                            </ds-trigger>
-                            <ds-trigger
-                              type="button"
-                              mods="xs,stl-3"
-                              disabled={idx === externals.length - 1}
-                              label="Descendre"
-                              onClick={() => this.moveExternal(src.id, 1)}
-                            >
-                              <ds-icon type="down"></ds-icon>
-                            </ds-trigger>
-                            <ds-trigger
-                              type="button"
-                              mods="xs,stl-1,danger"
-                              label="Supprimer"
-                              onClick={() => void this.removeExternal(src)}
-                            >
-                              <ds-icon type="trash"></ds-icon>
-                            </ds-trigger>
-                          </div>
-                        </div>
-
-                        <div class="v2n-grid-2">
-                          <ds-field label="Nom de la source">
-                            <input
-                              type="text"
-                              value={src.name}
-                              required
-                              onInput={(ev) =>
-                                this.patchDraft((c) => {
-                                  const t = c.llm.external_sources?.find((x) => x.id === src.id);
-                                  if (t) t.name = (ev.target as HTMLInputElement).value;
-                                })
-                              }
-                            />
-                          </ds-field>
-                          <ds-field label="URL API (/v1)">
-                            <input
-                              type="url"
-                              value={src.base_url}
-                              required
-                              onInput={(ev) =>
-                                this.patchDraft((c) => {
-                                  const t = c.llm.external_sources?.find((x) => x.id === src.id);
-                                  if (t) t.base_url = (ev.target as HTMLInputElement).value;
-                                })
-                              }
-                            />
-                          </ds-field>
-                        </div>
-
-                        <div class="v2n-grid-2">
-                          <ds-field label="Clé API">
-                            <input
-                              type="password"
-                              value={src.api_key}
-                              autocomplete="off"
-                              placeholder="sk-... / gsk_..."
-                              onInput={(ev) =>
-                                this.patchDraft((c) => {
-                                  const t = c.llm.external_sources?.find((x) => x.id === src.id);
-                                  if (t) t.api_key = (ev.target as HTMLInputElement).value;
-                                })
-                              }
-                            />
-                          </ds-field>
-                          <ds-field label="Modèle forcé (optionnel)">
-                            <input
-                              type="text"
-                              value={src.model_override ?? ''}
-                              placeholder="Vide = stratégie globale (auto:smart)"
-                              onInput={(ev) =>
-                                this.patchDraft((c) => {
-                                  const t = c.llm.external_sources?.find((x) => x.id === src.id);
-                                  if (t)
-                                    t.model_override =
-                                      (ev.target as HTMLInputElement).value.trim() || null;
-                                })
-                              }
-                            />
-                          </ds-field>
-                        </div>
-
-                        <div class="v2n-grid-2">
-                          <ds-field label="Timeout (ms)">
-                            <input
-                              type="number"
-                              min={1000}
-                              max={60000}
-                              step={500}
-                              value={src.timeout_ms}
-                              onInput={(ev) =>
-                                this.patchDraft((c) => {
-                                  const t = c.llm.external_sources?.find((x) => x.id === src.id);
-                                  if (t)
-                                    t.timeout_ms = Math.max(
-                                      1000,
-                                      Number((ev.target as HTMLInputElement).value) || 8000,
-                                    );
-                                })
-                              }
-                            />
-                          </ds-field>
-                        </div>
-
-                        {diag && this.renderDiagnosticAlert(`Diagnostic — ${src.name}`, diag)}
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p class="v2n-muted">
-                  Aucune source externe configurée. Clique sur un des boutons ci-dessus pour en
-                  ajouter une.
-                </p>
-              )}
-
-              <ds-panel type="collapsible">
-                <span slot="title">Serveur Backup dédié (compatibilité avancée)</span>
-                <div class="v2n-stack">
-                  <label class="v2n-checkbox-row">
+                  <ds-field label="Modèles compétents attendus (optionnel, séparés par virgule)">
                     <input
-                      type="checkbox"
-                      checked={backup.enabled}
-                      onChange={(ev) => {
-                        const enabled = (ev.target as HTMLInputElement).checked;
+                      type="text"
+                      value={cfg.llm.competency.preferred_model_patterns.join(', ')}
+                      placeholder="Vide = tout modèle prêt convient (ex: gemini, llama-3.3-70b, qwen)"
+                      onInput={(ev) => {
+                        const list = (ev.target as HTMLInputElement).value
+                          .split(',')
+                          .map((s) => s.trim())
+                          .filter(Boolean);
                         this.patchDraft((c) => {
-                          c.llm.backup_server =
-                            enabled || backup.base_url ? { ...backup, enabled } : null;
+                          c.llm.competency.preferred_model_patterns = list;
                         });
                       }}
                     />
-                    <span>Activer le serveur backup dédié</span>
-                  </label>
+                  </ds-field>
+
+                  <div class="v2n-actions-row">
+                    <ds-trigger
+                      type="button"
+                      mods="sm,stl-1"
+                      disabled={this.probing}
+                      onClick={() => void this.handleProbeAll()}
+                    >
+                      <ds-icon type="arrows-cw"></ds-icon>
+                      <span>
+                        {this.probing ? 'Test en cours…' : 'Tester la connexion FreeLLMAPI'}
+                      </span>
+                    </ds-trigger>
+                  </div>
+
+                  {this.probeReport && (
+                    <div class="v2n-stack">
+                      {this.renderDiagnosticAlert('Instance Locale', this.probeReport.primary)}
+                      {this.probeReport.backup &&
+                        this.renderDiagnosticAlert('Serveur Backup', this.probeReport.backup)}
+                      {this.probeReport.externals.map((ext) =>
+                        this.renderDiagnosticAlert(`Externe : ${ext.name}`, ext.diagnostic),
+                      )}
+                    </div>
+                  )}
+                </div>
+              </ds-block>
+            </div>
+          </ds-panel>
+
+          {/* ONGLET 3 : Sources IA externes */}
+          <ds-panel
+            expanded={this.activeTab === 'external-ai'}
+            onPanelShow={(ev) => this.selectTab('external-ai', ev)}
+          >
+            <span slot="title" class="v2n-tab-title">
+              <ds-icon type="upload-cloud"></ds-icon>
+              <span>Sources IA externes ({externals.length})</span>
+            </span>
+
+            <div class="v2n-stack">
+              <ds-block section class="v2n-card" label="Sources FreeLLMAPI et fournisseurs externes">
+                <div class="v2n-stack">
+                  <ds-title block>
+                    <h2>Sources FreeLLMAPI &amp; Fournisseurs Externes ({externals.length})</h2>
+                  </ds-title>
+                  <p class="v2n-muted">
+                    Chaque source externe est interrogée dans son ordre de priorité si l'instance
+                    locale est absente ou saturée (HTTP 429). Connecte un serveur FreeLLMAPI distant
+                    ou directement Groq, OpenRouter, Gemini, Mistral, Ollama…
+                  </p>
+
+                  <div class="v2n-chip-row" aria-label="Ajouter une source externe">
+                    {PRESETS.map((p) => (
+                      <button
+                        type="button"
+                        class="v2n-chip"
+                        key={p.key}
+                        onClick={() => this.addPreset(p)}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {externals.length > 0 ? (
+                    <div class="v2n-stack">
+                      {externals.map((src, idx) => {
+                        const diag =
+                          this.singleProbes[src.id] ??
+                          this.probeReport?.externals.find((e) => e.id === src.id)?.diagnostic;
+                        return (
+                          <div class="v2n-subform" key={src.id}>
+                            <div class="v2n-list-header">
+                              <div class="v2n-actions-row">
+                                <ds-badge type="info">#{idx + 1}</ds-badge>
+                                <label class="v2n-checkbox-row">
+                                  <input
+                                    type="checkbox"
+                                    checked={src.enabled}
+                                    onChange={(ev) =>
+                                      this.patchDraft((c) => {
+                                        const target = c.llm.external_sources?.find(
+                                          (x) => x.id === src.id,
+                                        );
+                                        if (target) {
+                                          target.enabled = (ev.target as HTMLInputElement).checked;
+                                        }
+                                      })
+                                    }
+                                  />
+                                  <strong>{src.name || 'Source externe'}</strong>
+                                </label>
+                              </div>
+                              <div class="v2n-actions-row">
+                                <ds-trigger
+                                  type="button"
+                                  mods="xs,stl-2"
+                                  disabled={this.probingSourceId === src.id}
+                                  onClick={() => void this.handleProbeSingle(src)}
+                                >
+                                  <ds-icon type="arrows-cw"></ds-icon>
+                                  <span>
+                                    {this.probingSourceId === src.id ? 'Test…' : 'Tester'}
+                                  </span>
+                                </ds-trigger>
+                                <ds-trigger
+                                  type="button"
+                                  mods="xs,stl-3"
+                                  disabled={idx === 0}
+                                  label="Monter"
+                                  onClick={() => this.moveExternal(src.id, -1)}
+                                >
+                                  <ds-icon type="up"></ds-icon>
+                                </ds-trigger>
+                                <ds-trigger
+                                  type="button"
+                                  mods="xs,stl-3"
+                                  disabled={idx === externals.length - 1}
+                                  label="Descendre"
+                                  onClick={() => this.moveExternal(src.id, 1)}
+                                >
+                                  <ds-icon type="down"></ds-icon>
+                                </ds-trigger>
+                                <ds-trigger
+                                  type="button"
+                                  mods="xs,stl-1,danger"
+                                  label="Supprimer"
+                                  onClick={() => void this.removeExternal(src)}
+                                >
+                                  <ds-icon type="trash"></ds-icon>
+                                </ds-trigger>
+                              </div>
+                            </div>
+
+                            <div class="v2n-grid-2">
+                              <ds-field label="Nom de la source">
+                                <input
+                                  type="text"
+                                  value={src.name}
+                                  onInput={(ev) =>
+                                    this.patchDraft((c) => {
+                                      const t = c.llm.external_sources?.find(
+                                        (x) => x.id === src.id,
+                                      );
+                                      if (t) t.name = (ev.target as HTMLInputElement).value;
+                                    })
+                                  }
+                                />
+                              </ds-field>
+                              <ds-field label="URL API (/v1)">
+                                <input
+                                  type="url"
+                                  value={src.base_url}
+                                  onInput={(ev) =>
+                                    this.patchDraft((c) => {
+                                      const t = c.llm.external_sources?.find(
+                                        (x) => x.id === src.id,
+                                      );
+                                      if (t) t.base_url = (ev.target as HTMLInputElement).value;
+                                    })
+                                  }
+                                />
+                              </ds-field>
+                            </div>
+
+                            <div class="v2n-grid-2">
+                              <ds-field label="Clé API">
+                                <input
+                                  type="password"
+                                  value={src.api_key}
+                                  autocomplete="off"
+                                  placeholder="sk-... / gsk_..."
+                                  onInput={(ev) =>
+                                    this.patchDraft((c) => {
+                                      const t = c.llm.external_sources?.find(
+                                        (x) => x.id === src.id,
+                                      );
+                                      if (t) t.api_key = (ev.target as HTMLInputElement).value;
+                                    })
+                                  }
+                                />
+                              </ds-field>
+                              <ds-field label="Modèle forcé (optionnel)">
+                                <input
+                                  type="text"
+                                  value={src.model_override ?? ''}
+                                  placeholder="Vide = stratégie globale (auto:smart)"
+                                  onInput={(ev) =>
+                                    this.patchDraft((c) => {
+                                      const t = c.llm.external_sources?.find(
+                                        (x) => x.id === src.id,
+                                      );
+                                      if (t) {
+                                        t.model_override =
+                                          (ev.target as HTMLInputElement).value.trim() || null;
+                                      }
+                                    })
+                                  }
+                                />
+                              </ds-field>
+                            </div>
+
+                            <div class="v2n-grid-2">
+                              <ds-field label="Timeout (ms)">
+                                <input
+                                  type="number"
+                                  min={1000}
+                                  max={60000}
+                                  step={500}
+                                  value={src.timeout_ms}
+                                  onInput={(ev) =>
+                                    this.patchDraft((c) => {
+                                      const t = c.llm.external_sources?.find(
+                                        (x) => x.id === src.id,
+                                      );
+                                      if (t) {
+                                        t.timeout_ms = Math.max(
+                                          1000,
+                                          Number((ev.target as HTMLInputElement).value) || 8000,
+                                        );
+                                      }
+                                    })
+                                  }
+                                />
+                              </ds-field>
+                            </div>
+
+                            {diag && this.renderDiagnosticAlert(`Diagnostic — ${src.name}`, diag)}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p class="v2n-muted">
+                      Aucune source externe configurée. Clique sur un des boutons ci-dessus pour en
+                      ajouter une.
+                    </p>
+                  )}
+
+                  <ds-panel type="collapsible">
+                    <span slot="title">Serveur Backup dédié (compatibilité avancée)</span>
+                    <div class="v2n-stack">
+                      <label class="v2n-checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={backup.enabled}
+                          onChange={(ev) => {
+                            const enabled = (ev.target as HTMLInputElement).checked;
+                            this.patchDraft((c) => {
+                              c.llm.backup_server =
+                                enabled || backup.base_url ? { ...backup, enabled } : null;
+                            });
+                          }}
+                        />
+                        <span>Activer le serveur backup dédié</span>
+                      </label>
+                      <div class="v2n-grid-2">
+                        <ds-field label="URL serveur backup">
+                          <input
+                            type="url"
+                            value={backup.base_url}
+                            placeholder="https://freellm.mon-serveur.ts.net/v1"
+                            onInput={(ev) => {
+                              const base_url = (ev.target as HTMLInputElement).value;
+                              this.patchDraft((c) => {
+                                c.llm.backup_server =
+                                  base_url.trim() || backup.enabled
+                                    ? { ...backup, base_url }
+                                    : null;
+                              });
+                            }}
+                          />
+                        </ds-field>
+                        <ds-field label="Clé API backup">
+                          <input
+                            type="password"
+                            value={backup.api_key}
+                            autocomplete="off"
+                            onInput={(ev) => {
+                              const api_key = (ev.target as HTMLInputElement).value;
+                              this.patchDraft((c) => {
+                                if (c.llm.backup_server) c.llm.backup_server.api_key = api_key;
+                              });
+                            }}
+                          />
+                        </ds-field>
+                      </div>
+                    </div>
+                  </ds-panel>
+
+                  <div class="v2n-actions-row">
+                    <ds-trigger
+                      type="button"
+                      mods="sm,stl-1"
+                      disabled={this.probing}
+                      onClick={() => void this.handleProbeAll()}
+                    >
+                      <ds-icon type="arrows-cw"></ds-icon>
+                      <span>
+                        {this.probing ? 'Test en cours…' : 'Tester toutes les sources LLM'}
+                      </span>
+                    </ds-trigger>
+                  </div>
+
+                  {this.probeReport && (
+                    <div class="v2n-stack">
+                      {this.renderDiagnosticAlert('Instance Locale', this.probeReport.primary)}
+                      {this.probeReport.backup &&
+                        this.renderDiagnosticAlert('Serveur Backup', this.probeReport.backup)}
+                      {this.probeReport.externals.map((ext) =>
+                        this.renderDiagnosticAlert(`Externe : ${ext.name}`, ext.diagnostic),
+                      )}
+                    </div>
+                  )}
+                </div>
+              </ds-block>
+            </div>
+          </ds-panel>
+
+          {/* ONGLET 4 : Consommation IA */}
+          <ds-panel
+            expanded={this.activeTab === 'usage'}
+            onPanelShow={(ev) => this.selectTab('usage', ev)}
+          >
+            <span slot="title" class="v2n-tab-title">
+              <ds-icon type="info"></ds-icon>
+              <span>Consommation IA</span>
+            </span>
+
+            <div class="v2n-stack">{this.renderUsageCard()}</div>
+          </ds-panel>
+
+          {/* ONGLET 5 : Voix & Application */}
+          <ds-panel
+            expanded={this.activeTab === 'voice-app'}
+            onPanelShow={(ev) => this.selectTab('voice-app', ev)}
+          >
+            <span slot="title" class="v2n-tab-title">
+              <ds-icon type="cog"></ds-icon>
+              <span>Voix &amp; Application</span>
+            </span>
+
+            <div class="v2n-stack">
+              <ds-block section class="v2n-card" label="Voix et langue Whisper">
+                <div class="v2n-stack">
+                  <ds-title block>
+                    <h2>Commandes vocales &amp; langue Whisper</h2>
+                  </ds-title>
                   <div class="v2n-grid-2">
-                    <ds-field label="URL serveur backup">
+                    <ds-field label="Mot de réveil">
                       <input
-                        type="url"
-                        value={backup.base_url}
-                        placeholder="https://freellm.mon-serveur.ts.net/v1"
-                        onInput={(ev) => {
-                          const base_url = (ev.target as HTMLInputElement).value;
-                          this.patchDraft((c) => {
-                            c.llm.backup_server =
-                              base_url.trim() || backup.enabled ? { ...backup, base_url } : null;
-                          });
-                        }}
+                        type="text"
+                        value={cfg.voice.wake_word}
+                        onInput={(ev) =>
+                          this.patchDraft(
+                            (c) => (c.voice.wake_word = (ev.target as HTMLInputElement).value),
+                          )
+                        }
                       />
                     </ds-field>
-                    <ds-field label="Clé API backup">
+                    <ds-field label="Langue (fr, en…)">
                       <input
-                        type="password"
-                        value={backup.api_key}
-                        autocomplete="off"
-                        onInput={(ev) => {
-                          const api_key = (ev.target as HTMLInputElement).value;
-                          this.patchDraft((c) => {
-                            if (c.llm.backup_server) c.llm.backup_server.api_key = api_key;
-                          });
-                        }}
+                        type="text"
+                        value={cfg.voice.language}
+                        onInput={(ev) =>
+                          this.patchDraft(
+                            (c) => (c.voice.language = (ev.target as HTMLInputElement).value),
+                          )
+                        }
                       />
                     </ds-field>
                   </div>
                 </div>
-              </ds-panel>
+              </ds-block>
 
-              <div class="v2n-actions-row">
-                <ds-trigger
-                  type="button"
-                  mods="sm,stl-1"
-                  disabled={this.probing}
-                  onClick={() => void this.handleProbeAll()}
-                >
-                  <ds-icon type="arrows-cw"></ds-icon>
-                  <span>
-                    {this.probing ? 'Test en cours…' : 'Tester toutes les sources LLM'}
-                  </span>
-                </ds-trigger>
-              </div>
-
-              {this.probeReport && (
-                <div class="v2n-stack">
-                  {this.renderDiagnosticAlert('Instance Locale', this.probeReport.primary)}
-                  {this.probeReport.backup &&
-                    this.renderDiagnosticAlert('Serveur Backup', this.probeReport.backup)}
-                  {this.probeReport.externals.map((ext) =>
-                    this.renderDiagnosticAlert(`Externe : ${ext.name}`, ext.diagnostic),
-                  )}
-                </div>
+              {desktop && (
+                <ds-block section class="v2n-card" label="Windows et raccourcis Desktop">
+                  <div class="v2n-stack">
+                    <ds-title block>
+                      <h2>Windows &amp; Raccourcis Desktop</h2>
+                    </ds-title>
+                    <label class="v2n-checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={cfg.desktop?.minimize_to_tray ?? true}
+                        onChange={(ev) =>
+                          this.patchDraft((c) => {
+                            c.desktop = {
+                              minimize_to_tray: (ev.target as HTMLInputElement).checked,
+                            };
+                          })
+                        }
+                      />
+                      <span>
+                        Réduire dans la zone de notification (tray) au lieu de quitter à la
+                        fermeture
+                      </span>
+                    </label>
+                    <p class="v2n-muted">
+                      <strong>Raccourci global :</strong> <code>Ctrl + Shift + Espace</code> démarre
+                      ou arrête l'enregistrement depuis n'importe quelle application Windows.
+                    </p>
+                  </div>
+                </ds-block>
               )}
             </div>
-          </ds-block>
+          </ds-panel>
+        </ds-panel-group>
 
-          {/* 3. Commandes vocales & Windows */}
-          <ds-block section class="v2n-card" label="Voix et langue Whisper">
-            <div class="v2n-stack">
-              <ds-title block>
-                <h2>Commandes vocales &amp; langue Whisper</h2>
-              </ds-title>
-              <div class="v2n-grid-2">
-                <ds-field label="Mot de réveil">
-                  <input
-                    type="text"
-                    value={cfg.voice.wake_word}
-                    required
-                    onInput={(ev) =>
-                      this.patchDraft(
-                        (c) => (c.voice.wake_word = (ev.target as HTMLInputElement).value),
-                      )
-                    }
-                  />
-                </ds-field>
-                <ds-field label="Langue (fr, en…)">
-                  <input
-                    type="text"
-                    value={cfg.voice.language}
-                    required
-                    onInput={(ev) =>
-                      this.patchDraft(
-                        (c) => (c.voice.language = (ev.target as HTMLInputElement).value),
-                      )
-                    }
-                  />
-                </ds-field>
-              </div>
-            </div>
-          </ds-block>
-
-          {desktop && (
-            <ds-block section class="v2n-card" label="Windows et raccourcis Desktop">
-              <div class="v2n-stack">
-                <ds-title block>
-                  <h2>Windows &amp; Raccourcis Desktop</h2>
-                </ds-title>
-                <label class="v2n-checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={cfg.desktop?.minimize_to_tray ?? true}
-                    onChange={(ev) =>
-                      this.patchDraft((c) => {
-                        c.desktop = { minimize_to_tray: (ev.target as HTMLInputElement).checked };
-                      })
-                    }
-                  />
-                  <span>
-                    Réduire dans la zone de notification (tray) au lieu de quitter à la fermeture
-                  </span>
-                </label>
-                <p class="v2n-muted">
-                  <strong>Raccourci global :</strong> <code>Ctrl + Shift + Espace</code> démarre ou
-                  arrête l'enregistrement depuis n'importe quelle application Windows.
-                </p>
-              </div>
-            </ds-block>
-          )}
-
-          <div class="v2n-actions-row">
-            <ds-trigger type="button" mods="sm,stl-1" disabled={this.saving}>
-              <button type="submit" disabled={this.saving}>
-                <ds-icon type="ok"></ds-icon>
-                <span>{this.saving ? 'Enregistrement…' : 'Enregistrer tous les paramètres'}</span>
-              </button>
-            </ds-trigger>
-          </div>
-        </form>
-
-        {this.renderUsageCard()}
-      </div>
+        <div class="v2n-actions-row">
+          <ds-trigger type="button" mods="sm,stl-1" disabled={this.saving}>
+            <button type="submit" disabled={this.saving}>
+              <ds-icon type="ok"></ds-icon>
+              <span>{this.saving ? 'Enregistrement…' : 'Enregistrer tous les paramètres'}</span>
+            </button>
+          </ds-trigger>
+        </div>
+      </form>
     );
   }
 }
