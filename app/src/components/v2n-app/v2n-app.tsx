@@ -1,4 +1,4 @@
-import { Component, Element, Host, State, h } from '@stencil/core';
+import { Component, Element } from '@stencil/core';
 import { listen } from '@tauri-apps/api/event';
 import { isTauriRuntime } from '../../services/tauri-bridge';
 import {
@@ -19,7 +19,6 @@ import {
 })
 export class V2nApp {
   @Element() el!: HTMLElement;
-  @State() railCollapsed = false;
 
   private unsubscribe?: () => void;
   private boundKeydown = (ev: KeyboardEvent) => this.handleKeydown(ev);
@@ -106,7 +105,7 @@ export class V2nApp {
   }
 
   private syncShell(s: SharedAppState): void {
-    this.railCollapsed = s.railCollapsed;
+    this.el.classList.toggle('v2n-rail-collapsed', s.railCollapsed);
 
     this.el.querySelectorAll<HTMLElement>('[data-view-panel]').forEach((panel) => {
       panel.hidden = panel.dataset.viewPanel !== s.activeView;
@@ -144,9 +143,5 @@ export class V2nApp {
         proposalsBadge.label = `${s.proposals.length} proposition(s)`;
       }
     }
-  }
-
-  render() {
-    return <Host class={{ 'v2n-rail-collapsed': this.railCollapsed }} />;
   }
 }

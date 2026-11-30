@@ -65,6 +65,10 @@ jobs:
           test -f dist/dot-stash/dot-stash.esm.js
           test -f dist/build/voice2notes.esm.js
           ls dist/dot-stash/p-*.entry.js | head -n 5
+          ls dist/build/p-*.entry.js | head -n 10
+          for tag in v2n-app v2n-nav v2n-dictaphone v2n-proposals v2n-explorer v2n-assistant v2n-settings; do
+            grep -q "$tag" dist/build/voice2notes.esm.js || { echo "Missing compiled Stencil component: $tag" >&2; exit 1; }
+          done
 
   tauri-backend:
     name: Tauri v2 Backend (fmt, clippy, check)

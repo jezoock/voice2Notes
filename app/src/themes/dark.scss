@@ -77,7 +77,12 @@ ds-trigger.ds-button.--stl-2 {
 }
 
 ds-badge {
+  --ds-badge-color: #ffffff;
   color: #ffffff;
+}
+
+ds-tooltip {
+  --ds-tooltip-color: #f8fafc;
 }
 
 ds-toaster {
