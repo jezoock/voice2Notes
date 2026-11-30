@@ -1020,10 +1020,7 @@ fn is_nav_like_line(line: &str) -> bool {
         + clean.matches('·').count()
         + clean.matches('›').count()
         + clean.matches('»').count();
-    if sep_count >= 2 && clean.len() < 90 {
-        return true;
-    }
-    false
+    sep_count >= 2 && clean.len() < 90
 }
 
 fn normalize_line_endings(s: &str) -> String {
