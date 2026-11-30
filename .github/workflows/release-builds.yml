@@ -7,21 +7,22 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: "Cible à compiler (windows pour itérer vite, all pour tout)"
+        description: "Cible à compiler (windows+android par défaut)"
         required: false
-        default: "windows"
+        default: "windows+android"
         type: choice
         options:
+          - windows+android
           - windows
-          - all
           - android
+          - all
           - linux
           - macos
 
 jobs:
   android-apk:
     name: Android APK (arm64-v8a)
-    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'android'
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'windows+android' || inputs.target == 'android'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -145,9 +146,9 @@ jobs:
       - id: matrix
         shell: bash
         run: |
-          TARGET="${{ github.event_name == 'push' && 'all' || inputs.target || 'windows' }}"
+          TARGET="${{ github.event_name == 'push' && 'all' || inputs.target || 'windows+android' }}"
           case "$TARGET" in
-            windows)
+            windows|windows+android)
               echo 'desktop_matrix=[{"platform":"windows-latest","args":""}]' >> "$GITHUB_OUTPUT"
               echo 'run_desktop=true' >> "$GITHUB_OUTPUT"
               ;;
