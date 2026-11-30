@@ -8,12 +8,17 @@ import {
 import {
   discardTempAudioCapture,
   feedDictationUtterance,
+  fetchDocumentFromUrl,
   finishAndOrganizeWithAudio,
+  parseUploadedDocument,
   processCapturedRecordingWithAi,
   processInboxDrafts,
   saveTempAudioCapture,
   startDictationSession,
   storeCapturedRecording,
+  workflowList,
+  workflowRun,
+  workflowSave,
 } from '../../services/tauri-bridge';
 import {
   getNativeRecorderStatus,
@@ -38,13 +43,25 @@ import {
   subscribeStore,
   type SharedAppState,
 } from '../../state/app-store';
-import type { DictationSession, EndpointSource } from '../../types';
+import type {
+  DictationSession,
+  EndpointSource,
+  ImportedDocument,
+  WorkflowDefinition,
+  WorkflowRunReport,
+} from '../../types';
 import { formatBytes, formatDuration } from '../../utils/format';
 
+type CaptureMode = 'choose' | 'audio' | 'text' | 'document';
+type CaptureKind = 'audio' | 'text' | 'document';
+type DocumentSourceMode = 'file' | 'url';
+
 interface CapturedDraft {
+  captureKind: CaptureKind;
   audioFilePath: string | null;
   audioPreviewUrl: string | null;
   sourceVaultRelPath: string | null;
+  sourceLabel: string | null;
   mimeType: string | null;
   durationMs: number;
   sizeBytes: number;
@@ -63,10 +80,25 @@ interface CapturedDraft {
   error: string | null;
 }
 
-function defaultCaptureTitle(): string {
+function defaultCaptureTitle(kind: CaptureKind): string {
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `Note vocale ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}h${pad(now.getMinutes())}`;
+  const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}h${pad(now.getMinutes())}`;
+  if (kind === 'text') return `Note texte ${stamp}`;
+  if (kind === 'document') return `Document importé ${stamp}`;
+  return `Note vocale ${stamp}`;
+}
+
+function formatTriggerLabel(wf: WorkflowDefinition): string {
+  if (wf.trigger.type === 'voice_command') {
+    return `Commande : « ${wf.trigger.phrase_pattern} »`;
+  }
+  if (wf.trigger.type === 'note_created') {
+    return wf.trigger.theme_filter
+      ? `Création note (${wf.trigger.theme_filter})`
+      : 'Création note';
+  }
+  return 'Manuel';
 }
 
 @Component({
@@ -75,12 +107,33 @@ function defaultCaptureTitle(): string {
 })
 export class V2nDictaphone {
   @State() shared: SharedAppState = getStoreState();
+  @State() captureMode: CaptureMode = 'choose';
+
+  // État mode Audio
   @State() session: DictationSession | null = null;
   @State() isRecording = false;
   @State() analyzing = false;
   @State() lastError: string | null = null;
   @State() captured: CapturedDraft | null = null;
-  @State() utteranceInput = '';
+
+  // État mode Saisir du texte
+  @State() textDraft = '';
+  @State() textThemeHint = '';
+  @State() textSectionHint = '';
+  @State() savedWorkflows: WorkflowDefinition[] = [];
+  @State() templateWorkflows: WorkflowDefinition[] = [];
+  @State() loadingWorkflows = false;
+  @State() runningWorkflowId: string | null = null;
+  @State() lastWorkflowReport: WorkflowRunReport | null = null;
+
+  // État mode Importer un document
+  @State() docSourceMode: DocumentSourceMode = 'file';
+  @State() docUrlInput = '';
+  @State() stripChrome = true;
+  @State() importingDoc = false;
+  @State() docError: string | null = null;
+  @State() importedDoc: ImportedDocument | null = null;
+  @State() uploadedFilename = '';
 
   private recorder = new DesktopAudioRecorder();
   private usingNativeRecorder = false;
@@ -93,6 +146,7 @@ export class V2nDictaphone {
   private unsubscribe?: () => void;
 
   private onToggleEvent = () => {
+    this.captureMode = 'audio';
     void this.handleToggleRecord();
   };
   private onUtteranceEvent = (ev: Event) => {
@@ -105,12 +159,14 @@ export class V2nDictaphone {
       this.shared = { ...s };
       const pendingAudio = consumePendingAudioToTranscribe();
       if (pendingAudio) {
+        this.captureMode = 'audio';
         void this.loadVaultAudioIntoWizard(pendingAudio);
       }
     });
     window.addEventListener('v2n:toggle-record', this.onToggleEvent);
     window.addEventListener('v2n:utterance', this.onUtteranceEvent);
     void this.setupNativeVoiceIntegration();
+    void this.loadWorkflowsCatalog();
   }
 
   disconnectedCallback(): void {
@@ -126,12 +182,27 @@ export class V2nDictaphone {
     window.removeEventListener('v2n:utterance', this.onUtteranceEvent);
   }
 
+  private async loadWorkflowsCatalog(): Promise<void> {
+    this.loadingWorkflows = true;
+    try {
+      const catalog = await workflowList();
+      this.savedWorkflows = catalog.saved;
+      const savedIds = new Set(catalog.saved.map((w) => w.id));
+      this.templateWorkflows = catalog.templates.filter((t) => !savedIds.has(t.id));
+    } catch {
+      // Garde la liste connue
+    } finally {
+      this.loadingWorkflows = false;
+    }
+  }
+
   private async setupNativeVoiceIntegration(): Promise<void> {
     try {
       const status = await getNativeRecorderStatus();
       if (!status.platformSupported) return;
 
       if (status.listening && !this.isRecording) {
+        this.captureMode = 'audio';
         this.usingNativeRecorder = true;
         this.isRecording = true;
         this.startTimer();
@@ -145,15 +216,21 @@ export class V2nDictaphone {
         },
         onStateChanged: (ev) => {
           if (ev.listening && !this.isRecording) {
+            this.captureMode = 'audio';
             this.usingNativeRecorder = true;
             this.isRecording = true;
             this.startTimer();
-          } else if (!ev.listening && this.isRecording && this.usingNativeRecorder && !this.stopping) {
+          } else if (
+            !ev.listening &&
+            this.isRecording &&
+            this.usingNativeRecorder &&
+            !this.stopping
+          ) {
             this.usingNativeRecorder = false;
             this.isRecording = false;
             this.stopTimer();
             const elapsed = Math.max(0, Date.now() - this.recordingStartedAt);
-            void this.openWizard({
+            void this.openAudioWizard({
               audioFilePath: ev.audioFilePath,
               audioPreviewUrl: null,
               mimeType: ev.audioFilePath ? 'audio/mp4' : null,
@@ -207,6 +284,19 @@ export class V2nDictaphone {
     this.meterFillEl.style.width = `${pct}%`;
   }
 
+  private resolveThemeSelection(
+    themes: string[],
+    hint: string,
+  ): { selectedTheme: string; newThemeName: string } {
+    const cleanHint = hint.trim();
+    if (cleanHint) {
+      const matched = themes.find((t) => t.toLowerCase() === cleanHint.toLowerCase());
+      if (matched) return { selectedTheme: matched, newThemeName: '' };
+      return { selectedTheme: '__new__', newThemeName: cleanHint };
+    }
+    return { selectedTheme: themes[0] ?? '__new__', newThemeName: '' };
+  }
+
   private async loadVaultAudioIntoWizard(audio: {
     relativePath: string;
     absolutePath: string;
@@ -222,9 +312,11 @@ export class V2nDictaphone {
         ?.replace(/\.[^.]+$/, '') ?? 'Note vocale';
     this.revokePreview(this.captured);
     this.captured = {
+      captureKind: 'audio',
       audioFilePath: audio.absolutePath,
       audioPreviewUrl: audio.previewUrl,
       sourceVaultRelPath: audio.relativePath,
+      sourceLabel: audio.relativePath,
       mimeType: audio.mimeType,
       durationMs: 0,
       sizeBytes: audio.sizeBytes,
@@ -245,7 +337,7 @@ export class V2nDictaphone {
     void this.handleCleanWithAi();
   }
 
-  private async openWizard(opts: {
+  private async openAudioWizard(opts: {
     audioFilePath: string | null;
     audioPreviewUrl: string | null;
     mimeType: string | null;
@@ -264,29 +356,24 @@ export class V2nDictaphone {
       return;
     }
 
-    const dictatedTheme = this.session?.current_theme?.trim() ?? '';
-    let selectedTheme = themes[0] ?? '__new__';
-    let newThemeName = '';
-    if (dictatedTheme) {
-      const matched = themes.find((t) => t.toLowerCase() === dictatedTheme.toLowerCase());
-      if (matched) selectedTheme = matched;
-      else {
-        selectedTheme = '__new__';
-        newThemeName = dictatedTheme;
-      }
-    }
+    const { selectedTheme, newThemeName } = this.resolveThemeSelection(
+      themes,
+      this.session?.current_theme ?? '',
+    );
 
     this.revokePreview(this.captured);
     this.captured = {
+      captureKind: 'audio',
       audioFilePath: opts.audioFilePath,
       audioPreviewUrl: opts.audioPreviewUrl,
       sourceVaultRelPath: null,
+      sourceLabel: null,
       mimeType: opts.mimeType,
       durationMs: opts.durationMs,
       sizeBytes: opts.sizeBytes,
       rawTranscript,
       cleanedMarkdown: rawTranscript,
-      title: defaultCaptureTitle(),
+      title: defaultCaptureTitle('audio'),
       selectedTheme,
       newThemeName,
       tags: [],
@@ -298,7 +385,47 @@ export class V2nDictaphone {
       aiEndpointUsed: null,
       error: null,
     };
-    showToast('Enregistrement terminé — choisis comment le traiter', 'success');
+    showToast('Enregistrement terminé — choisis quoi en faire ci-dessous', 'success');
+  }
+
+  private async openTextOrDocWizard(opts: {
+    kind: 'text' | 'document';
+    title: string;
+    content: string;
+    themeHint?: string;
+    sourceLabel?: string | null;
+    sizeBytes?: number;
+  }): Promise<void> {
+    const themes = await refreshThemes();
+    const { selectedTheme, newThemeName } = this.resolveThemeSelection(
+      themes,
+      opts.themeHint ?? '',
+    );
+
+    this.revokePreview(this.captured);
+    this.captured = {
+      captureKind: opts.kind,
+      audioFilePath: null,
+      audioPreviewUrl: null,
+      sourceVaultRelPath: null,
+      sourceLabel: opts.sourceLabel ?? null,
+      mimeType: null,
+      durationMs: 0,
+      sizeBytes: opts.sizeBytes ?? new Blob([opts.content]).size,
+      rawTranscript: opts.content,
+      cleanedMarkdown: opts.content,
+      title: opts.title.trim() || defaultCaptureTitle(opts.kind),
+      selectedTheme,
+      newThemeName,
+      tags: [],
+      mode: 'choose',
+      keepAudioFile: false,
+      processingAi: false,
+      saving: false,
+      aiModelUsed: null,
+      aiEndpointUsed: null,
+      error: null,
+    };
   }
 
   private async handleToggleRecord(): Promise<void> {
@@ -342,7 +469,13 @@ export class V2nDictaphone {
           }
         }
 
-        await this.openWizard({ audioFilePath, audioPreviewUrl, mimeType, durationMs, sizeBytes });
+        await this.openAudioWizard({
+          audioFilePath,
+          audioPreviewUrl,
+          mimeType,
+          durationMs,
+          sizeBytes,
+        });
       } finally {
         this.stopping = false;
       }
@@ -394,7 +527,7 @@ export class V2nDictaphone {
     }
 
     this.lastError =
-      'Capture microphone indisponible dans cet environnement. Tu peux saisir une note texte ci-dessous.';
+      'Capture microphone indisponible dans cet environnement. Tu peux basculer sur « Saisir du texte ».';
     this.session = null;
   }
 
@@ -403,10 +536,12 @@ export class V2nDictaphone {
     this.captured = { ...this.captured, mode: 'ai_cleaned', processingAi: true, error: null };
 
     try {
+      const sourceText =
+        this.captured.rawTranscript.trim() || this.captured.cleanedMarkdown.trim() || null;
       const res = await processCapturedRecordingWithAi(
         this.captured.audioFilePath,
         this.captured.mimeType,
-        this.captured.rawTranscript || null,
+        sourceText,
       );
       const themes = await refreshThemes();
       let selectedTheme = this.captured.selectedTheme;
@@ -436,7 +571,7 @@ export class V2nDictaphone {
         processingAi: false,
       };
       await refreshLlmUsage();
-      showToast(`Note nettoyée via ${res.model_used}`, 'success');
+      showToast(`Contenu nettoyé via ${res.model_used}`, 'success');
     } catch (err) {
       this.captured = { ...this.captured, processingAi: false, error: String(err) };
       await refreshLlmUsage();
@@ -444,17 +579,37 @@ export class V2nDictaphone {
   }
 
   private async handleAutoOrganize(): Promise<void> {
-    const audioFilePath = this.captured?.audioFilePath ?? null;
-    if (!this.session && audioFilePath) {
+    const cap = this.captured;
+    const audioFilePath = cap?.audioFilePath ?? null;
+    const overrideText =
+      cap && !audioFilePath
+        ? cap.cleanedMarkdown.trim() || cap.rawTranscript.trim() || null
+        : null;
+
+    if (!this.session && (audioFilePath || overrideText)) {
       this.session = await startDictationSession();
     }
     this.analyzing = true;
     this.lastError = null;
     try {
-      const res = await finishAndOrganizeWithAudio(audioFilePath, Boolean(audioFilePath));
+      const res = await finishAndOrganizeWithAudio(
+        audioFilePath,
+        Boolean(audioFilePath),
+        overrideText,
+      );
       this.revokePreview(this.captured);
       this.captured = null;
       this.session = null;
+      if (cap?.captureKind === 'text') {
+        this.textDraft = '';
+        this.textThemeHint = '';
+        this.textSectionHint = '';
+      }
+      if (cap?.captureKind === 'document') {
+        this.importedDoc = null;
+        this.uploadedFilename = '';
+        this.docUrlInput = '';
+      }
       await refreshLlmUsage();
       if (res.outcome.outcome === 'proposal_ready') {
         await refreshProposals();
@@ -465,7 +620,11 @@ export class V2nDictaphone {
         showToast(`Hors-ligne : brouillon sauvegardé dans ${res.outcome.relative_path}`, 'warning');
       }
     } catch (err) {
-      this.lastError = String(err);
+      if (this.captured) {
+        this.captured = { ...this.captured, error: String(err) };
+      } else {
+        this.lastError = String(err);
+      }
       await refreshLlmUsage();
     } finally {
       this.analyzing = false;
@@ -486,19 +645,37 @@ export class V2nDictaphone {
       return;
     }
 
+    const source: 'voice' | 'manual' | 'imported' =
+      cap.captureKind === 'text'
+        ? 'manual'
+        : cap.captureKind === 'document'
+          ? 'imported'
+          : 'voice';
+
     this.captured = { ...cap, saving: true, error: null };
     try {
       const report = await storeCapturedRecording({
         theme: chosenTheme,
-        title: cap.title.trim() || 'Note vocale',
+        title: cap.title.trim() || defaultCaptureTitle(cap.captureKind),
         markdown_body: cap.cleanedMarkdown,
         tags: cap.tags,
         audio_file_path: cap.audioFilePath,
         keep_audio_file: cap.keepAudioFile,
+        source,
       });
       this.revokePreview(cap);
       this.captured = null;
       this.session = null;
+      if (cap.captureKind === 'text') {
+        this.textDraft = '';
+        this.textThemeHint = '';
+        this.textSectionHint = '';
+      }
+      if (cap.captureKind === 'document') {
+        this.importedDoc = null;
+        this.uploadedFilename = '';
+        this.docUrlInput = '';
+      }
       await refreshThemes();
       notifyVaultMutated();
       openNoteInExplorer(report.note_path);
@@ -518,23 +695,46 @@ export class V2nDictaphone {
     if (!cap) return;
     const isExisting = Boolean(cap.sourceVaultRelPath);
     if (!isExisting) {
+      const title =
+        cap.captureKind === 'audio'
+          ? 'Supprimer cet enregistrement ?'
+          : cap.captureKind === 'document'
+            ? 'Abandonner ce document importé ?'
+            : 'Fermer ce traitement texte ?';
+      const message =
+        cap.captureKind === 'audio'
+          ? 'La capture audio non enregistrée sera définitivement effacée.'
+          : 'Le brouillon en cours ne sera pas enregistré dans le dépôt.';
       const ok = await confirmAction({
-        title: 'Supprimer cet enregistrement ?',
-        message: 'La capture audio non enregistrée sera définitivement effacée.',
-        confirmLabel: 'Supprimer',
+        title,
+        message,
+        confirmLabel: cap.captureKind === 'audio' ? 'Supprimer' : 'Abandonner',
         danger: true,
       });
       if (!ok) return;
-      try {
-        await discardTempAudioCapture(cap.audioFilePath);
-      } catch {
-        // Ignore
+      if (cap.audioFilePath) {
+        try {
+          await discardTempAudioCapture(cap.audioFilePath);
+        } catch {
+          // Ignore
+        }
       }
     }
     this.revokePreview(cap);
     this.captured = null;
     this.session = null;
-    showToast(isExisting ? 'Assistant fermé' : 'Enregistrement supprimé');
+    if (cap.captureKind === 'document') {
+      this.importedDoc = null;
+      this.uploadedFilename = '';
+    }
+    showToast(
+      isExisting
+        ? 'Assistant fermé'
+        : cap.captureKind === 'audio'
+          ? 'Enregistrement supprimé'
+          : 'Capture annulée',
+      'success',
+    );
   }
 
   private async handleFeedUtterance(text: string): Promise<void> {
@@ -550,7 +750,7 @@ export class V2nDictaphone {
       else if (cmd.type === 'stop_and_process') {
         if (this.isRecording) await this.handleToggleRecord();
         else {
-          await this.openWizard({
+          await this.openAudioWizard({
             audioFilePath: null,
             audioPreviewUrl: null,
             mimeType: null,
@@ -581,9 +781,65 @@ export class V2nDictaphone {
     }
   }
 
+  private async handleUploadedFile(file: File): Promise<void> {
+    this.importingDoc = true;
+    this.docError = null;
+    this.uploadedFilename = file.name;
+    try {
+      const text = await file.text();
+      const doc = await parseUploadedDocument(file.name, text);
+      await this.applyImportedDocument(doc);
+      showToast(`Document « ${doc.title} » importé`, 'success');
+    } catch (err) {
+      this.docError = String(err);
+    } finally {
+      this.importingDoc = false;
+    }
+  }
+
+  private async applyImportedDocument(doc: ImportedDocument): Promise<void> {
+    this.importedDoc = doc;
+    const content = this.stripChrome ? doc.cleaned_content : doc.raw_content;
+    await this.openTextOrDocWizard({
+      kind: 'document',
+      title: doc.title,
+      content,
+      sourceLabel: doc.source_label,
+      sizeBytes: new Blob([content]).size,
+    });
+  }
+
+  private handleToggleStripChrome(checked: boolean): void {
+    this.stripChrome = checked;
+    if (this.importedDoc && this.captured?.captureKind === 'document') {
+      const nextContent = checked ? this.importedDoc.cleaned_content : this.importedDoc.raw_content;
+      this.captured = {
+        ...this.captured,
+        rawTranscript: nextContent,
+        cleanedMarkdown: nextContent,
+        sizeBytes: new Blob([nextContent]).size,
+        mode: this.captured.mode === 'ai_cleaned' ? 'choose' : this.captured.mode,
+      };
+    }
+  }
+
   // ==========================================================================
   // Actions invocables via <ds-trigger target="#v2n-dictaphone" action="...">
   // ==========================================================================
+
+  @Method()
+  async selectCaptureMode(mode: CaptureMode): Promise<void> {
+    if (this.isRecording && mode !== 'audio') {
+      showToast("Arrête d'abord l'enregistrement audio en cours.", 'warning');
+      return;
+    }
+    this.captureMode = mode;
+    this.lastError = null;
+    this.docError = null;
+    if (mode === 'text') {
+      void this.loadWorkflowsCatalog();
+    }
+  }
 
   @Method()
   async toggleRecord(): Promise<void> {
@@ -617,53 +873,887 @@ export class V2nDictaphone {
   }
 
   @Method()
-  async submitUtterance(): Promise<void> {
-    const t = this.utteranceInput.trim();
-    if (!t) return;
-    this.utteranceInput = '';
-    await this.handleFeedUtterance(t);
-  }
-
-  @Method()
-  async feedUtterance(text: string): Promise<void> {
-    await this.handleFeedUtterance(text);
-  }
-
-  @Method()
-  async openTextWizard(): Promise<void> {
-    await this.openWizard({
-      audioFilePath: null,
-      audioPreviewUrl: null,
-      mimeType: null,
-      durationMs: 0,
-      sizeBytes: 0,
-    });
-  }
-
-  @Method()
   async processInbox(): Promise<void> {
     await this.handleProcessInbox();
   }
 
-  private renderWizard(cap: CapturedDraft) {
-    const aiOffline = isAiOffline();
-    const busy = cap.processingAi || cap.saving;
+  // ---- Actions Mode Texte ----
+
+  @Method()
+  async prepareTextDecision(): Promise<void> {
+    const raw = this.textDraft.trim();
+    if (!raw) {
+      showToast('Saisis d’abord un texte avant de choisir quoi en faire.', 'warning');
+      return;
+    }
+
+    // Interprète les éventuelles directives vocales/textuelles en début de ligne
+    const wakeWord = (this.shared.config?.voice.wake_word || 'Application').toLowerCase();
+    let themeHint = this.textThemeHint.trim();
+    let titleHint = '';
+    const keptLines: string[] = [];
+
+    for (const line of raw.split('\n')) {
+      const trimmed = line.trim();
+      if (trimmed.toLowerCase().startsWith(wakeWord)) {
+        const rest = trimmed.slice(wakeWord.length).replace(/^[,:;\-\s]+/, '');
+        const themeMatch = rest.match(/^(?:organise|classe|range)\s+dans\s+(.+)$/i);
+        if (themeMatch) {
+          themeHint = themeMatch[1].replace(/[.!?,]+$/, '').trim();
+          continue;
+        }
+        const sectionMatch = rest.match(/^(?:nouvelle\s+section|section)\s+(.+)$/i);
+        if (sectionMatch) {
+          const sec = sectionMatch[1].replace(/[.!?,]+$/, '').trim();
+          keptLines.push(`\n## ${sec}\n`);
+          continue;
+        }
+        const docMatch = rest.match(/^(?:nouveau\s+document|ajoute\s+dans)\s+(.+)$/i);
+        if (docMatch) {
+          titleHint = docMatch[1].replace(/[.!?,]+$/, '').trim();
+          continue;
+        }
+        if (/^(termine|stop|fin|annule)/i.test(rest)) {
+          continue;
+        }
+      }
+      keptLines.push(line);
+    }
+
+    let finalBody = keptLines.join('\n').trim() || raw;
+    if (this.textSectionHint.trim() && !finalBody.includes(`## ${this.textSectionHint.trim()}`)) {
+      finalBody = `## ${this.textSectionHint.trim()}\n\n${finalBody}`;
+    }
+
+    const firstHeading = finalBody
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => l.startsWith('# '))
+      ?.slice(2)
+      .trim();
+
+    await this.openTextOrDocWizard({
+      kind: 'text',
+      title: titleHint || firstHeading || defaultCaptureTitle('text'),
+      content: finalBody,
+      themeHint,
+      sourceLabel: 'Saisie texte',
+    });
+    showToast('Texte prêt — choisis quoi en faire ci-dessous', 'success');
+  }
+
+  @Method()
+  async clearTextDraft(): Promise<void> {
+    this.textDraft = '';
+    this.textThemeHint = '';
+    this.textSectionHint = '';
+    this.lastWorkflowReport = null;
+    if (this.captured?.captureKind === 'text') {
+      this.captured = null;
+    }
+  }
+
+  @Method()
+  async applyBuiltInCommand(kind: string, value = ''): Promise<void> {
+    const wakeWord = this.shared.config?.voice.wake_word || 'Application';
+    if (kind === 'set_theme') {
+      this.textThemeHint = value;
+      showToast(`Thème pré-sélectionné : « ${value} »`);
+      return;
+    }
+    if (kind === 'new_section') {
+      const sec = value || 'Idées';
+      this.textSectionHint = sec;
+      const prefix = this.textDraft.trim() ? `${this.textDraft.trimEnd()}\n\n` : '';
+      this.textDraft = `${prefix}## ${sec}\n`;
+      showToast(`Section « ${sec} » ajoutée au texte`);
+      return;
+    }
+    if (kind === 'new_document') {
+      const prefix = this.textDraft.trim() ? `${this.textDraft.trimEnd()}\n` : '';
+      this.textDraft = `${prefix}${wakeWord} nouveau document ${value || 'Ma note'}\n`;
+      return;
+    }
+    if (kind === 'append_to_document') {
+      const prefix = this.textDraft.trim() ? `${this.textDraft.trimEnd()}\n` : '';
+      this.textDraft = `${prefix}${wakeWord} ajoute dans ${value || 'Notes'}\n`;
+      return;
+    }
+    if (kind === 'cancel_last') {
+      const parts = this.textDraft.trimEnd().split('\n');
+      parts.pop();
+      this.textDraft = parts.join('\n');
+      showToast('Dernière ligne retirée');
+      return;
+    }
+    if (kind === 'stop_and_process') {
+      await this.prepareTextDecision();
+    }
+  }
+
+  @Method()
+  async insertCommandPhrase(phrase: string): Promise<void> {
+    const clean = phrase.trim();
+    if (!clean) return;
+    const prefix = this.textDraft.trim() ? `${this.textDraft.trimEnd()}\n` : '';
+    this.textDraft = `${prefix}${clean}`;
+    showToast(`Commande insérée : « ${clean} »`);
+  }
+
+  @Method()
+  async runTextWorkflow(workflowId: string): Promise<void> {
+    if (this.runningWorkflowId) return;
+    this.runningWorkflowId = workflowId;
+    this.lastWorkflowReport = null;
+    try {
+      const input = this.textDraft.trim();
+      const report = await workflowRun(workflowId, input);
+      this.lastWorkflowReport = report;
+      await refreshLlmUsage();
+      showToast(
+        report.succeeded
+          ? `Workflow « ${report.workflow_name} » exécuté`
+          : `Workflow en erreur : ${report.error ?? 'inconnue'}`,
+        report.succeeded ? 'success' : 'error',
+      );
+    } catch (err) {
+      showToast(`Erreur workflow : ${String(err)}`, 'error');
+    } finally {
+      this.runningWorkflowId = null;
+    }
+  }
+
+  @Method()
+  async activateAndRunTemplate(templateId: string): Promise<void> {
+    const tpl = this.templateWorkflows.find((t) => t.id === templateId);
+    if (!tpl) return;
+    try {
+      await workflowSave(tpl);
+      await this.loadWorkflowsCatalog();
+      await this.runTextWorkflow(tpl.id);
+    } catch (err) {
+      showToast(`Impossible d'activer le modèle : ${String(err)}`, 'error');
+    }
+  }
+
+  @Method()
+  async useWorkflowOutput(target: 'append' | 'wizard'): Promise<void> {
+    const report = this.lastWorkflowReport;
+    if (!report) return;
+    const output = report.steps
+      .map((s) => s.output.trim())
+      .filter(Boolean)
+      .join('\n\n');
+    if (!output) return;
+    if (target === 'append') {
+      const prefix = this.textDraft.trim() ? `${this.textDraft.trimEnd()}\n\n` : '';
+      this.textDraft = `${prefix}${output}`;
+      showToast('Résultat du workflow ajouté dans le texte', 'success');
+    } else {
+      await this.openTextOrDocWizard({
+        kind: 'text',
+        title: report.workflow_name,
+        content: output,
+        themeHint: this.textThemeHint,
+        sourceLabel: `Workflow : ${report.workflow_name}`,
+      });
+      showToast('Résultat prêt — choisis quoi en faire ci-dessous', 'success');
+    }
+  }
+
+  // ---- Actions Mode Document ----
+
+  @Method()
+  async setDocSourceMode(mode: DocumentSourceMode): Promise<void> {
+    this.docSourceMode = mode;
+    this.docError = null;
+  }
+
+  @Method()
+  async fetchDocumentUrl(): Promise<void> {
+    const url = this.docUrlInput.trim();
+    if (!url) {
+      this.docError = 'Saisis une URL complète commençant par https:// ou http://.';
+      return;
+    }
+    this.importingDoc = true;
+    this.docError = null;
+    try {
+      const doc = await fetchDocumentFromUrl(url);
+      await this.applyImportedDocument(doc);
+      showToast(`Document récupéré : « ${doc.title} »`, 'success');
+    } catch (err) {
+      this.docError = String(err);
+    } finally {
+      this.importingDoc = false;
+    }
+  }
+
+  // ==========================================================================
+  // Rendus modulaires
+  // ==========================================================================
+
+  private renderModeChooser() {
+    return (
+      <ds-block section class="v2n-card" label="Nouvelle capture">
+        <div class="v2n-stack">
+          <div>
+            <ds-title block>
+              <h2>Comment souhaites-tu capturer ta note ?</h2>
+            </ds-title>
+            <p class="v2n-muted">
+              Sélectionne un mode pour commencer : enregistrement vocal, rédaction texte avec
+              workflows &amp; commandes, ou import de document (fichier local / URL).
+            </p>
+          </div>
+
+          <div class="v2n-capture-grid">
+            <ds-trigger
+              target="#v2n-dictaphone"
+              action='selectCaptureMode:["audio"]'
+              type="control"
+              class="v2n-choice-card v2n-capture-card"
+            >
+              <div class="v2n-choice-card__head">
+                <span class="v2n-capture-card__title">
+                  <ds-icon type="play"></ds-icon>
+                  <strong>Enregistrer un audio</strong>
+                </span>
+                <ds-badge type="info">Micro</ds-badge>
+              </div>
+              <span class="v2n-muted">
+                Capture micro continue et silencieuse, puis choisis si tu veux stocker l’audio, le
+                transcrire avec l’IA ou le classer automatiquement.
+              </span>
+            </ds-trigger>
+
+            <ds-trigger
+              target="#v2n-dictaphone"
+              action='selectCaptureMode:["text"]'
+              type="control"
+              class="v2n-choice-card v2n-capture-card"
+            >
+              <div class="v2n-choice-card__head">
+                <span class="v2n-capture-card__title">
+                  <ds-icon type="pencil"></ds-icon>
+                  <strong>Saisir du texte</strong>
+                </span>
+                <ds-badge type="success">Workflows</ds-badge>
+              </div>
+              <span class="v2n-muted">
+                Écris librement ta note, déclenche tes workflows et commandes existants, puis
+                choisis exactement quoi en faire.
+              </span>
+            </ds-trigger>
+
+            <ds-trigger
+              target="#v2n-dictaphone"
+              action='selectCaptureMode:["document"]'
+              type="control"
+              class="v2n-choice-card v2n-capture-card"
+            >
+              <div class="v2n-choice-card__head">
+                <span class="v2n-capture-card__title">
+                  <ds-icon type="upload-cloud"></ds-icon>
+                  <strong>Importer un document</strong>
+                </span>
+                <ds-badge type="neutral">Fichier / URL</ds-badge>
+              </div>
+              <span class="v2n-muted">
+                Charge un fichier du disque ou une page web, retire automatiquement l’habillage
+                (entêtes, menus, footers…) et range le contenu.
+              </span>
+            </ds-trigger>
+          </div>
+        </div>
+      </ds-block>
+    );
+  }
+
+  private renderModeSwitcher() {
+    const items: Array<{ id: CaptureKind; icon: string; label: string }> = [
+      { id: 'audio', icon: 'play', label: 'Audio' },
+      { id: 'text', icon: 'pencil', label: 'Texte' },
+      { id: 'document', icon: 'upload-cloud', label: 'Document' },
+    ];
+    return (
+      <div class="v2n-mode-bar">
+        <ds-trigger
+          target="#v2n-dictaphone"
+          action='selectCaptureMode:["choose"]'
+          type="button"
+          mods="sm,stl-3"
+          disabled={this.isRecording}
+        >
+          <ds-icon type="left"></ds-icon>
+          <span>Modes</span>
+        </ds-trigger>
+        <div class="v2n-actions-row">
+          {items.map((item) => (
+            <ds-trigger
+              key={item.id}
+              target="#v2n-dictaphone"
+              action={`selectCaptureMode:${JSON.stringify([item.id])}`}
+              type="button"
+              mods={this.captureMode === item.id ? 'sm,stl-1' : 'sm,stl-2'}
+              disabled={this.isRecording && item.id !== 'audio'}
+            >
+              <ds-icon type={item.icon}></ds-icon>
+              <span>{item.label}</span>
+            </ds-trigger>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  private renderAudioSection() {
+    return (
+      <ds-block section class="v2n-card" label="Dictaphone">
+        <div class="v2n-dictaphone-hero">
+          <ds-trigger
+            target="#v2n-dictaphone"
+            action="toggleRecord"
+            type="control"
+            class={{
+              'v2n-record-btn': true,
+              'v2n-record-btn--recording': this.isRecording,
+              'is-recording': this.isRecording,
+            }}
+            aria-pressed={String(this.isRecording)}
+            label={this.isRecording ? "Arrêter l'enregistrement" : 'Démarrer le dictaphone'}
+            disabled={this.analyzing}
+          >
+            <ds-icon type={this.isRecording ? 'stop' : 'play'}></ds-icon>
+          </ds-trigger>
+
+          <div>
+            <strong>
+              {this.analyzing ? (
+                'Analyse & classement en cours…'
+              ) : this.isRecording ? (
+                <span>
+                  Enregistrement en cours —{' '}
+                  <span ref={(el) => (this.timerEl = el)}>00:00</span>
+                </span>
+              ) : (
+                'Prêt à enregistrer'
+              )}
+            </strong>
+            <p class="v2n-muted">
+              {this.isRecording
+                ? 'Capture micro continue et silencieuse. Clique sur Arrêter (ou Ctrl + Shift + Espace) une fois terminé.'
+                : 'Clique sur le bouton ou utilise Ctrl + Shift + Espace pour enregistrer ta voix, puis choisis quoi en faire ci-dessous.'}
+            </p>
+          </div>
+
+          {this.isRecording && (
+            <div class="v2n-stack" style={{ alignItems: 'center', width: '100%' }}>
+              <div class="v2n-mic-meter" aria-label="Niveau sonore du microphone">
+                <div class="v2n-mic-meter__fill" ref={(el) => (this.meterFillEl = el)}></div>
+              </div>
+              <ds-trigger
+                target="#v2n-dictaphone"
+                action="toggleRecord"
+                type="button"
+                mods="sm,stl-1,danger"
+              >
+                <ds-icon type="stop"></ds-icon>
+                <span>Arrêter l'enregistrement</span>
+              </ds-trigger>
+            </div>
+          )}
+
+          {this.analyzing && (
+            <ds-loader label="Analyse de la note en cours" show-label></ds-loader>
+          )}
+
+          <div class="v2n-meta-row v2n-meta-row--center">
+            <ds-badge type={this.session?.current_theme ? 'info' : 'neutral'}>
+              {this.session?.current_theme
+                ? `Thème : ${this.session.current_theme}`
+                : 'Thème : au choix après arrêt'}
+            </ds-badge>
+            <ds-badge type="neutral">Stockage local : Git Markdown</ds-badge>
+          </div>
+
+          {this.lastError && (
+            <ds-alert type="error" heading="Erreur dictaphone">
+              {this.lastError}
+            </ds-alert>
+          )}
+        </div>
+      </ds-block>
+    );
+  }
+
+  private renderTextSection() {
+    const wakeWord = this.shared.config?.voice.wake_word ?? 'Application';
     const themes = this.shared.existingThemes;
-    const isNewTheme = cap.selectedTheme === '__new__' || themes.length === 0;
-    const showStorageForm = cap.mode === 'raw' || cap.mode === 'ai_cleaned';
-    const isExisting = Boolean(cap.sourceVaultRelPath);
+    const allSaved = this.savedWorkflows;
+    const templates = this.templateWorkflows;
 
     return (
-      <ds-block section class="v2n-card" label="Traitement de l'enregistrement">
+      <ds-block section class="v2n-card" label="Saisir du texte">
         <div class="v2n-stack">
           <div class="v2n-list-header">
             <div>
               <ds-title block>
-                <h2>
-                  {isExisting
-                    ? 'Traiter cet enregistrement audio'
-                    : 'Que veux-tu faire de cet enregistrement ?'}
-                </h2>
+                <h2>Saisir du texte</h2>
+              </ds-title>
+              <p class="v2n-muted">
+                Rédige ta note ou utilise une commande / un workflow ci-dessous, puis choisis quoi
+                en faire.
+              </p>
+            </div>
+            <div class="v2n-meta-row">
+              {this.textThemeHint && <ds-badge type="info">Thème : {this.textThemeHint}</ds-badge>}
+              {this.textSectionHint && (
+                <ds-badge type="neutral">## {this.textSectionHint}</ds-badge>
+              )}
+            </div>
+          </div>
+
+          <ds-field label="Contenu de la note ou commande">
+            <textarea
+              rows={7}
+              value={this.textDraft}
+              placeholder={`Saisis ton texte ici… (tu peux aussi écrire « ${wakeWord} organise dans Projets » sur une ligne)`}
+              onInput={(ev) => {
+                this.textDraft = (ev.target as HTMLTextAreaElement).value;
+              }}
+            ></textarea>
+          </ds-field>
+
+          <div class="v2n-actions-row">
+            <ds-trigger
+              target="#v2n-dictaphone"
+              action="prepareTextDecision"
+              type="button"
+              mods="sm,stl-1"
+              disabled={this.analyzing || !this.textDraft.trim()}
+            >
+              <ds-icon type="ok"></ds-icon>
+              <span>Choisir quoi faire de ce texte</span>
+            </ds-trigger>
+            {this.textDraft.trim() && (
+              <ds-trigger
+                target="#v2n-dictaphone"
+                action="clearTextDraft"
+                type="button"
+                mods="sm,stl-3"
+              >
+                <ds-icon type="trash"></ds-icon>
+                <span>Effacer</span>
+              </ds-trigger>
+            )}
+          </div>
+
+          <hr class="v2n-divider" />
+
+          <div class="v2n-stack">
+            <div class="v2n-list-header">
+              <strong>Commandes intégrées</strong>
+              <span class="v2n-muted">Mot d’activation : « {wakeWord} »</span>
+            </div>
+
+            <div class="v2n-chip-row" aria-label="Commandes intégrées">
+              {(themes.length > 0 ? themes.slice(0, 5) : ['Theme-A']).map((themeName) => (
+                <ds-trigger
+                  key={`theme-${themeName}`}
+                  target="#v2n-dictaphone"
+                  action={`applyBuiltInCommand:${JSON.stringify(['set_theme', themeName])}`}
+                  type="control"
+                  class="v2n-chip"
+                >
+                  {wakeWord} organise dans {themeName}
+                </ds-trigger>
+              ))}
+              <ds-trigger
+                target="#v2n-dictaphone"
+                action='applyBuiltInCommand:["new_section","Idées"]'
+                type="control"
+                class="v2n-chip"
+              >
+                {wakeWord} nouvelle section Idées
+              </ds-trigger>
+              <ds-trigger
+                target="#v2n-dictaphone"
+                action='applyBuiltInCommand:["new_document","Nouvelle note"]'
+                type="control"
+                class="v2n-chip"
+              >
+                {wakeWord} nouveau document …
+              </ds-trigger>
+              <ds-trigger
+                target="#v2n-dictaphone"
+                action='applyBuiltInCommand:["append_to_document","Notes"]'
+                type="control"
+                class="v2n-chip"
+              >
+                {wakeWord} ajoute dans …
+              </ds-trigger>
+              <ds-trigger
+                target="#v2n-dictaphone"
+                action='applyBuiltInCommand:["cancel_last"]'
+                type="control"
+                class="v2n-chip"
+              >
+                {wakeWord} annule
+              </ds-trigger>
+              <ds-trigger
+                target="#v2n-dictaphone"
+                action='applyBuiltInCommand:["stop_and_process"]'
+                type="control"
+                class="v2n-chip"
+              >
+                {wakeWord} termine
+              </ds-trigger>
+            </div>
+          </div>
+
+          <hr class="v2n-divider" />
+
+          <div class="v2n-stack">
+            <div class="v2n-list-header">
+              <strong>
+                Workflows existants ({allSaved.length + templates.length})
+              </strong>
+              <ds-trigger
+                target="#v2n-app"
+                action='navigate:["settings"]'
+                type="button"
+                mods="xs,stl-3"
+              >
+                <ds-icon type="cog"></ds-icon>
+                <span>Gérer les workflows</span>
+              </ds-trigger>
+            </div>
+
+            {this.loadingWorkflows ? (
+              <p class="v2n-muted">Chargement des workflows…</p>
+            ) : allSaved.length === 0 && templates.length === 0 ? (
+              <p class="v2n-muted">
+                Aucun workflow configuré pour l’instant. Tu peux en créer dans Paramètres →
+                Workflows.
+              </p>
+            ) : (
+              <div class="v2n-stack">
+                {allSaved.map((wf) => (
+                  <div class="v2n-entry-row" key={`saved-${wf.id}`}>
+                    <div>
+                      <strong>{wf.name}</strong>
+                      <div class="v2n-meta-row">
+                        <ds-badge type={wf.enabled ? 'success' : 'neutral'}>
+                          {wf.enabled ? 'Actif' : 'Désactivé'}
+                        </ds-badge>
+                        <ds-badge type="info">{formatTriggerLabel(wf)}</ds-badge>
+                        <span class="v2n-muted">{wf.steps.length} étape(s)</span>
+                      </div>
+                    </div>
+                    <div class="v2n-actions-row">
+                      {wf.trigger.type === 'voice_command' && (
+                        <ds-trigger
+                          target="#v2n-dictaphone"
+                          action={`insertCommandPhrase:${JSON.stringify([wf.trigger.phrase_pattern])}`}
+                          type="button"
+                          mods="xs,stl-3"
+                        >
+                          <span>Insérer</span>
+                        </ds-trigger>
+                      )}
+                      <ds-trigger
+                        target="#v2n-dictaphone"
+                        action={`runTextWorkflow:${JSON.stringify([wf.id])}`}
+                        type="button"
+                        mods="xs,stl-1"
+                        disabled={this.runningWorkflowId !== null}
+                      >
+                        <ds-icon type="play"></ds-icon>
+                        <span>
+                          {this.runningWorkflowId === wf.id ? 'Exécution…' : 'Exécuter'}
+                        </span>
+                      </ds-trigger>
+                    </div>
+                  </div>
+                ))}
+
+                {templates.map((tpl) => (
+                  <div class="v2n-entry-row" key={`tpl-${tpl.id}`}>
+                    <div>
+                      <strong>{tpl.name}</strong>
+                      <div class="v2n-meta-row">
+                        <ds-badge type="neutral">Modèle prêt à l'emploi</ds-badge>
+                        <ds-badge type="info">{formatTriggerLabel(tpl)}</ds-badge>
+                      </div>
+                    </div>
+                    <div class="v2n-actions-row">
+                      {tpl.trigger.type === 'voice_command' && (
+                        <ds-trigger
+                          target="#v2n-dictaphone"
+                          action={`insertCommandPhrase:${JSON.stringify([tpl.trigger.phrase_pattern])}`}
+                          type="button"
+                          mods="xs,stl-3"
+                        >
+                          <span>Insérer</span>
+                        </ds-trigger>
+                      )}
+                      <ds-trigger
+                        target="#v2n-dictaphone"
+                        action={`activateAndRunTemplate:${JSON.stringify([tpl.id])}`}
+                        type="button"
+                        mods="xs,stl-2"
+                        disabled={this.runningWorkflowId !== null}
+                      >
+                        <ds-icon type="play"></ds-icon>
+                        <span>Activer &amp; exécuter</span>
+                      </ds-trigger>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {this.lastWorkflowReport && (
+              <div class="v2n-subform">
+                <div class="v2n-list-header">
+                  <strong>Résultat : {this.lastWorkflowReport.workflow_name}</strong>
+                  <ds-badge type={this.lastWorkflowReport.succeeded ? 'success' : 'error'}>
+                    {this.lastWorkflowReport.succeeded ? 'Réussi' : 'Erreur'}
+                  </ds-badge>
+                </div>
+                {this.lastWorkflowReport.error && (
+                  <ds-alert type="error" heading="Erreur d’exécution">
+                    {this.lastWorkflowReport.error}
+                  </ds-alert>
+                )}
+                {this.lastWorkflowReport.steps.map((s) => (
+                  <div key={s.step_id}>
+                    <div class="v2n-muted">Étape : {s.step_id}</div>
+                    <pre class="v2n-logs-box">{s.output}</pre>
+                  </div>
+                ))}
+                {this.lastWorkflowReport.succeeded && (
+                  <div class="v2n-actions-row">
+                    <ds-trigger
+                      target="#v2n-dictaphone"
+                      action='useWorkflowOutput:["append"]'
+                      type="button"
+                      mods="xs,stl-2"
+                    >
+                      <span>Insérer dans le texte</span>
+                    </ds-trigger>
+                    <ds-trigger
+                      target="#v2n-dictaphone"
+                      action='useWorkflowOutput:["wizard"]'
+                      type="button"
+                      mods="xs,stl-1"
+                    >
+                      <span>Choisir quoi faire du résultat</span>
+                    </ds-trigger>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </ds-block>
+    );
+  }
+
+  private renderDocumentSection() {
+    const doc = this.importedDoc;
+    return (
+      <ds-block section class="v2n-card" label="Importer un document">
+        <div class="v2n-stack">
+          <div class="v2n-list-header">
+            <div>
+              <ds-title block>
+                <h2>Importer un document</h2>
+              </ds-title>
+              <p class="v2n-muted">
+                Charge un fichier depuis ton appareil ou récupère une page / un document via son
+                URL, puis choisis quoi en faire.
+              </p>
+            </div>
+            <div class="v2n-actions-row">
+              <ds-trigger
+                target="#v2n-dictaphone"
+                action='setDocSourceMode:["file"]'
+                type="button"
+                mods={this.docSourceMode === 'file' ? 'sm,stl-1' : 'sm,stl-2'}
+              >
+                <ds-icon type="upload-cloud"></ds-icon>
+                <span>Fichier local</span>
+              </ds-trigger>
+              <ds-trigger
+                target="#v2n-dictaphone"
+                action='setDocSourceMode:["url"]'
+                type="button"
+                mods={this.docSourceMode === 'url' ? 'sm,stl-1' : 'sm,stl-2'}
+              >
+                <ds-icon type="search"></ds-icon>
+                <span>Depuis une URL</span>
+              </ds-trigger>
+            </div>
+          </div>
+
+          {this.docSourceMode === 'file' ? (
+            <label class="v2n-dropzone">
+              <input
+                type="file"
+                accept=".md,.markdown,.txt,.html,.htm,.xhtml,.xml,.json,.csv,.rst,.org,.log,text/*"
+                onChange={(ev) => {
+                  const input = ev.target as HTMLInputElement;
+                  const file = input.files?.[0];
+                  if (file) void this.handleUploadedFile(file);
+                  input.value = '';
+                }}
+              />
+              <ds-icon type="upload-cloud"></ds-icon>
+              <strong>
+                {this.uploadedFilename
+                  ? `Fichier chargé : ${this.uploadedFilename} (cliquer pour en choisir un autre)`
+                  : 'Choisir un fichier sur le disque'}
+              </strong>
+              <span class="v2n-muted">
+                Formats pris en charge : HTML, Markdown (.md), Texte (.txt), JSON, CSV, XML, RST
+                (max 5 Mo)
+              </span>
+            </label>
+          ) : (
+            <form
+              class="v2n-inline-form"
+              onSubmit={(ev) => {
+                ev.preventDefault();
+                void this.fetchDocumentUrl();
+              }}
+            >
+              <ds-field label="Adresse URL de la page ou du document">
+                <input
+                  type="url"
+                  value={this.docUrlInput}
+                  placeholder="https://exemple.com/article"
+                  required
+                  onInput={(ev) => {
+                    this.docUrlInput = (ev.target as HTMLInputElement).value;
+                  }}
+                />
+              </ds-field>
+              <ds-trigger
+                target="#v2n-dictaphone"
+                action="fetchDocumentUrl"
+                type="button"
+                mods="sm,stl-1"
+                disabled={this.importingDoc}
+              >
+                <ds-icon type="upload-cloud"></ds-icon>
+                <span>{this.importingDoc ? 'Récupération…' : 'Importer'}</span>
+              </ds-trigger>
+            </form>
+          )}
+
+          <label class="v2n-checkbox-row">
+            <input
+              type="checkbox"
+              checked={this.stripChrome}
+              onChange={(ev) =>
+                this.handleToggleStripChrome((ev.target as HTMLInputElement).checked)
+              }
+            />
+            <span>
+              <strong>Retirer l’habillage autour du contenu</strong> (entêtes, menus, navigation,
+              barres latérales, footers, bannières cookies, scripts &amp; pubs)
+            </span>
+          </label>
+
+          {this.importingDoc && (
+            <ds-loader label="Importation et extraction du contenu…" show-label></ds-loader>
+          )}
+
+          {this.docError && (
+            <ds-alert type="error" heading="Import impossible">
+              {this.docError}
+            </ds-alert>
+          )}
+
+          {doc && (
+            <div class="v2n-subform">
+              <div class="v2n-list-header">
+                <div>
+                  <strong>{doc.title}</strong>
+                  <div class="v2n-muted">{doc.source_label}</div>
+                </div>
+                <div class="v2n-meta-row">
+                  <ds-badge type="info">{doc.detected_kind.toUpperCase()}</ds-badge>
+                  {this.stripChrome ? (
+                    <ds-badge type="success">
+                      {doc.removed_chrome_blocks > 0
+                        ? `${doc.removed_chrome_blocks} bloc(s) d’habillage retiré(s)`
+                        : 'Contenu nettoyé'}
+                    </ds-badge>
+                  ) : (
+                    <ds-badge type="neutral">Contenu brut complet</ds-badge>
+                  )}
+                </div>
+              </div>
+              <p class="v2n-muted">{doc.summary}</p>
+            </div>
+          )}
+        </div>
+      </ds-block>
+    );
+  }
+
+  private renderWizard(cap: CapturedDraft) {
+    const aiOffline = isAiOffline();
+    const busy = cap.processingAi || cap.saving || this.analyzing;
+    const themes = this.shared.existingThemes;
+    const isNewTheme = cap.selectedTheme === '__new__' || themes.length === 0;
+    const showStorageForm = cap.mode === 'raw' || cap.mode === 'ai_cleaned';
+    const isExisting = Boolean(cap.sourceVaultRelPath);
+    const isAudio = cap.captureKind === 'audio';
+    const isDoc = cap.captureKind === 'document';
+
+    const wizardHeading = isExisting
+      ? 'Traiter cet enregistrement audio'
+      : isAudio
+        ? 'Que veux-tu faire de cet enregistrement ?'
+        : isDoc
+          ? 'Que veux-tu faire de ce document ?'
+          : 'Que veux-tu faire de ce texte ?';
+
+    const rawChoiceTitle = isAudio
+      ? "1. Juste stocker l'enregistrement"
+      : isDoc
+        ? '1. Juste stocker le document'
+        : '1. Juste stocker le texte';
+
+    const rawChoiceDesc = isAudio
+      ? "Range l'audio et une note Markdown dans un thème (sans IA)."
+      : isDoc
+        ? 'Enregistre le document extrait en note Markdown dans un thème (sans IA).'
+        : 'Enregistre directement ta note Markdown dans un thème (sans IA).';
+
+    const aiChoiceTitle = isAudio
+      ? "2. Transcrire & nettoyer avec l'IA"
+      : isDoc
+        ? "2. Nettoyer & résumer avec l'IA"
+        : "2. Nettoyer & structurer avec l'IA";
+
+    const aiChoiceDesc = isAudio
+      ? 'Whisper + nettoyage Markdown + suggestion automatique du thème.'
+      : isDoc
+        ? 'Synthèse / mise en forme Markdown propre + suggestion de thème et tags.'
+        : 'Correction, structuration Markdown + suggestion automatique du thème.';
+
+    return (
+      <ds-block section class="v2n-card" label="Décision & traitement">
+        <div class="v2n-stack">
+          <div class="v2n-list-header">
+            <div>
+              <ds-title block>
+                <h2>{wizardHeading}</h2>
               </ds-title>
               <div class="v2n-meta-row">
                 {cap.durationMs > 0 && (
@@ -674,9 +1764,7 @@ export class V2nDictaphone {
                 {cap.sizeBytes > 0 && (
                   <ds-badge type="neutral">{formatBytes(cap.sizeBytes)}</ds-badge>
                 )}
-                {cap.sourceVaultRelPath && (
-                  <ds-badge type="neutral">{cap.sourceVaultRelPath}</ds-badge>
-                )}
+                {cap.sourceLabel && <ds-badge type="neutral">{cap.sourceLabel}</ds-badge>}
                 {cap.aiModelUsed && (
                   <ds-badge type="success">
                     Nettoyé via {cap.aiModelUsed} (
@@ -693,7 +1781,7 @@ export class V2nDictaphone {
               disabled={busy}
             >
               <ds-icon type="trash"></ds-icon>
-              <span>{isExisting ? 'Fermer' : 'Supprimer'}</span>
+              <span>{isExisting ? 'Fermer' : isAudio ? 'Supprimer' : 'Abandonner'}</span>
             </ds-trigger>
           </div>
 
@@ -733,12 +1821,10 @@ export class V2nDictaphone {
               disabled={busy}
             >
               <div class="v2n-choice-card__head">
-                <strong>1. Juste stocker l'enregistrement</strong>
+                <strong>{rawChoiceTitle}</strong>
                 <ds-badge type="success">Hors-ligne</ds-badge>
               </div>
-              <span class="v2n-muted">
-                Range l'audio et une note Markdown dans un thème (sans IA).
-              </span>
+              <span class="v2n-muted">{rawChoiceDesc}</span>
             </ds-trigger>
 
             <ds-trigger
@@ -753,14 +1839,12 @@ export class V2nDictaphone {
               disabled={busy}
             >
               <div class="v2n-choice-card__head">
-                <strong>2. Transcrire &amp; nettoyer avec l'IA</strong>
+                <strong>{aiChoiceTitle}</strong>
                 <ds-badge type={aiOffline ? 'neutral' : 'info'}>
                   {aiOffline ? 'Source LLM requise' : 'IA prête'}
                 </ds-badge>
               </div>
-              <span class="v2n-muted">
-                Whisper + nettoyage Markdown + suggestion automatique du thème.
-              </span>
+              <span class="v2n-muted">{aiChoiceDesc}</span>
             </ds-trigger>
 
             <ds-trigger
@@ -781,7 +1865,7 @@ export class V2nDictaphone {
 
           {cap.processingAi && (
             <ds-loader
-              label="Transcription & nettoyage intelligent via FreeLLMAPI…"
+              label="Traitement intelligent via FreeLLMAPI…"
               show-label
             ></ds-loader>
           )}
@@ -847,11 +1931,11 @@ export class V2nDictaphone {
                 label={
                   cap.mode === 'ai_cleaned'
                     ? 'Note nettoyée par l’IA (modifiable avant stockage)'
-                    : 'Contenu / notes associées (optionnel)'
+                    : 'Contenu Markdown (modifiable avant stockage)'
                 }
               >
                 <textarea
-                  rows={7}
+                  rows={8}
                   value={cap.cleanedMarkdown}
                   placeholder="Tu peux compléter ou ajuster la note avant de la ranger…"
                   onInput={(ev) => {
@@ -865,7 +1949,7 @@ export class V2nDictaphone {
 
               {cap.mode === 'ai_cleaned' && cap.rawTranscript && (
                 <ds-panel type="collapsible">
-                  <span slot="title">Voir la transcription brute d'origine</span>
+                  <span slot="title">Voir le contenu brut d'origine</span>
                   <p class="v2n-muted">{cap.rawTranscript}</p>
                 </ds-panel>
               )}
@@ -909,181 +1993,44 @@ export class V2nDictaphone {
   }
 
   render() {
-    const wakeWord = this.shared.config?.voice.wake_word ?? 'Application';
     const inboxCount = this.shared.status?.inbox_count ?? 0;
-    const hasSegments = (this.session?.segments.length ?? 0) > 0;
-    const quickCommands = [
-      `${wakeWord} organise dans Theme-A`,
-      `${wakeWord} nouvelle section Idées`,
-      `${wakeWord} annule`,
-      `${wakeWord} termine`,
-    ];
 
     return (
       <div class="v2n-stack">
-        {this.captured && this.renderWizard(this.captured)}
-
-        <ds-block section class="v2n-card" label="Dictaphone">
-          <div class="v2n-dictaphone-hero">
-            <ds-trigger
-              target="#v2n-dictaphone"
-              action="toggleRecord"
-              type="control"
-              class={{
-                'v2n-record-btn': true,
-                'v2n-record-btn--recording': this.isRecording,
-                'is-recording': this.isRecording,
-              }}
-              aria-pressed={String(this.isRecording)}
-              label={this.isRecording ? "Arrêter l'enregistrement" : 'Démarrer le dictaphone'}
-              disabled={this.analyzing}
-            >
-              <ds-icon type={this.isRecording ? 'stop' : 'play'}></ds-icon>
-            </ds-trigger>
-
-            <div>
-              <strong>
-                {this.analyzing ? (
-                  'Analyse & classement en cours…'
-                ) : this.isRecording ? (
-                  <span>
-                    Enregistrement en cours —{' '}
-                    <span ref={(el) => (this.timerEl = el)}>00:00</span>
-                  </span>
-                ) : (
-                  'Prêt à enregistrer'
-                )}
-              </strong>
-              <p class="v2n-muted">
-                {this.isRecording
-                  ? 'Capture micro continue et silencieuse. Clique sur Arrêter (ou Ctrl + Shift + Espace) une fois terminé.'
-                  : 'Clique sur le bouton ou utilise Ctrl + Shift + Espace pour enregistrer ta voix, puis choisis quoi en faire.'}
-              </p>
-            </div>
-
-            {this.isRecording && (
-              <div class="v2n-stack" style={{ alignItems: 'center', width: '100%' }}>
-                <div class="v2n-mic-meter" aria-label="Niveau sonore du microphone">
-                  <div
-                    class="v2n-mic-meter__fill"
-                    ref={(el) => (this.meterFillEl = el)}
-                  ></div>
-                </div>
-                <ds-trigger
-                  target="#v2n-dictaphone"
-                  action="toggleRecord"
-                  type="button"
-                  mods="sm,stl-1,danger"
-                >
-                  <ds-icon type="stop"></ds-icon>
-                  <span>Arrêter l'enregistrement</span>
-                </ds-trigger>
-              </div>
-            )}
-
-            {this.analyzing && (
-              <ds-loader label="Analyse de la note en cours" show-label></ds-loader>
-            )}
-
-            <div class="v2n-meta-row v2n-meta-row--center">
-              <ds-badge type={this.session?.current_theme ? 'info' : 'neutral'}>
-                {this.session?.current_theme
-                  ? `Thème : ${this.session.current_theme}`
-                  : 'Thème : au choix après arrêt'}
-              </ds-badge>
-              <ds-badge type="neutral">Stockage local : Git Markdown</ds-badge>
-            </div>
-
-            {this.lastError && (
-              <ds-alert type="error" heading="Erreur dictaphone">
-                {this.lastError}
-              </ds-alert>
-            )}
-          </div>
-        </ds-block>
-
-        <ds-block section class="v2n-card" label="Saisie texte rapide">
+        {this.captureMode === 'choose' ? (
+          this.renderModeChooser()
+        ) : (
           <div class="v2n-stack">
-            <div class="v2n-list-header">
-              <ds-title block>
-                <h2>Saisie texte rapide</h2>
-              </ds-title>
-              <span class="v2n-muted">Sans micro ou pour pré-définir un thème</span>
-            </div>
+            {this.renderModeSwitcher()}
 
-            <form
-              class="v2n-inline-form"
-              onSubmit={(ev) => {
-                ev.preventDefault();
-                void this.submitUtterance();
-              }}
-            >
-              <ds-field label="Texte ou commande vocale">
-                <input
-                  type="text"
-                  value={this.utteranceInput}
-                  placeholder={`${wakeWord} organise dans Theme-A`}
-                  autocomplete="off"
-                  onInput={(ev) => {
-                    this.utteranceInput = (ev.target as HTMLInputElement).value;
-                  }}
-                />
-              </ds-field>
-              <ds-trigger
-                target="#v2n-dictaphone"
-                action="submitUtterance"
-                type="button"
-                mods="sm,stl-1"
-                disabled={this.analyzing}
-              >
-                <ds-icon type="plus"></ds-icon>
-                <span>Ajouter</span>
-              </ds-trigger>
-            </form>
-
-            <div class="v2n-chip-row" aria-label="Commandes rapides">
-              {quickCommands.map((cmd) => (
-                <ds-trigger
-                  key={cmd}
-                  target="#v2n-dictaphone"
-                  action={`feedUtterance:${JSON.stringify([cmd])}`}
-                  type="control"
-                  class="v2n-chip"
-                >
-                  {cmd}
-                </ds-trigger>
-              ))}
-            </div>
-
-            {hasSegments && (
+            {this.captureMode === 'audio' && (
               <div class="v2n-stack">
-                {this.session!.segments.map((seg) => (
-                  <article class="v2n-transcript-item">
-                    <div class="v2n-meta-row">
-                      {seg.theme && <ds-badge type="info">{seg.theme}</ds-badge>}
-                      {seg.section_hint && (
-                        <ds-badge type="neutral">## {seg.section_hint}</ds-badge>
-                      )}
-                    </div>
-                    <p>{seg.text}</p>
-                  </article>
-                ))}
-                <div class="v2n-actions-row">
-                  <ds-trigger
-                    target="#v2n-dictaphone"
-                    action="openTextWizard"
-                    type="button"
-                    mods="sm,stl-1"
-                    disabled={this.analyzing}
-                  >
-                    <ds-icon type="ok"></ds-icon>
-                    <span>Traiter cette saisie…</span>
-                  </ds-trigger>
-                </div>
+                {this.renderAudioSection()}
+                {this.captured &&
+                  this.captured.captureKind === 'audio' &&
+                  this.renderWizard(this.captured)}
+              </div>
+            )}
+
+            {this.captureMode === 'text' && (
+              <div class="v2n-stack">
+                {this.renderTextSection()}
+                {this.captured &&
+                  this.captured.captureKind === 'text' &&
+                  this.renderWizard(this.captured)}
+              </div>
+            )}
+
+            {this.captureMode === 'document' && (
+              <div class="v2n-stack">
+                {this.renderDocumentSection()}
+                {this.captured &&
+                  this.captured.captureKind === 'document' &&
+                  this.renderWizard(this.captured)}
               </div>
             )}
           </div>
-        </ds-block>
+        )}
 
         {inboxCount > 0 && (
           <ds-block section class="v2n-card" label="Brouillons hors-ligne">

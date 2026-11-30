@@ -328,13 +328,14 @@ export class V2nExplorer {
     try {
       await vaultDeleteEntry(entry.relative_path);
       if (this.openAudio?.relativePath === entry.relative_path) this.clearOpenAudio();
+      if (this.linkedAudio?.relativePath === entry.relative_path) this.clearLinkedAudio();
       if (this.openNote?.relative_path === entry.relative_path) {
         this.openNote = null;
         this.clearLinkedAudio();
       }
       await refreshThemes();
       await this.loadDir(this.currentDir);
-      showToast(`Supprimé : ${entry.name}`);
+      showToast(`Supprimé : ${entry.name}`, 'success');
     } catch (err) {
       showToast(`Erreur suppression : ${String(err)}`, 'error');
     }

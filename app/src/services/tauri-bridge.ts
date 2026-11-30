@@ -15,6 +15,7 @@ import type {
   ExternalLlmSource,
   FinishSessionResponse,
   GitCommitSummary,
+  ImportedDocument,
   InstanceDiagnostic,
   LlmProbeReport,
   LlmUsageSummary,
@@ -303,17 +304,23 @@ export async function finishAndOrganizeSession(): Promise<FinishSessionResponse>
 export async function finishAndOrganizeWithAudio(
   audioFilePath: string | null,
   useHighAccuracyStt: boolean,
+  overrideText: string | null = null,
 ): Promise<FinishSessionResponse> {
   if (isTauriRuntime()) {
     return invoke<FinishSessionResponse>('finish_and_organize_with_audio', {
       audioFilePath,
       useHighAccuracyStt,
+      overrideText,
     });
   }
   const session = demoSession;
   demoSession = null;
   const theme = session?.current_theme ?? 'Theme-A';
-  const markdown = (session?.segments.map((s) => `- ${s.text}`).join('\n') || '- Note vide').trim();
+  const markdown = (
+    overrideText?.trim() ||
+    session?.segments.map((s) => `- ${s.text}`).join('\n') ||
+    '- Note vide'
+  ).trim();
   const proposal: ClassificationProposal = {
     proposal_id: crypto.randomUUID(),
     summary: `Note vocale classée dans ${theme}`,
@@ -988,4 +995,48 @@ export async function openExternalUrl(url: string): Promise<void> {
     return;
   }
   window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+export async function fetchDocumentFromUrl(url: string): Promise<ImportedDocument> {
+  if (isTauriRuntime()) {
+    return invoke<ImportedDocument>('fetch_document_from_url', { url });
+  }
+  const cleanUrl = url.trim();
+  const raw = `Navigation: Accueil | Blog | Contact\n\n# Contenu de ${cleanUrl}\n\nCeci est un aperçu en mode navigateur.\n\n© 2026 Mentions légales`;
+  const cleaned = `# Contenu de ${cleanUrl}\n\nCeci est un aperçu en mode navigateur.`;
+  return {
+    title: cleanUrl.replace(/^https?:\/\//, '').slice(0, 60) || 'Page importée',
+    source_label: cleanUrl,
+    detected_kind: 'html',
+    raw_content: raw,
+    cleaned_content: cleaned,
+    removed_chrome_blocks: 2,
+    summary: 'Habillage web retiré (2 bloc(s) : aperçu navigateur)',
+  };
+}
+
+export async function parseUploadedDocument(
+  filename: string,
+  content: string,
+): Promise<ImportedDocument> {
+  if (isTauriRuntime()) {
+    return invoke<ImportedDocument>('parse_uploaded_document', { filename, content });
+  }
+  const title = filename.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim() || 'Document importé';
+  const stripped = content
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<(header|nav|footer|aside)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+\n/g, '\n')
+    .trim();
+  return {
+    title,
+    source_label: filename,
+    detected_kind: filename.toLowerCase().endsWith('.html') ? 'html' : 'text',
+    raw_content: content.trim(),
+    cleaned_content: stripped || content.trim(),
+    removed_chrome_blocks: stripped.length < content.trim().length ? 1 : 0,
+    summary: `Document importé (${(stripped || content.trim()).length} car.)`,
+  };
 }

@@ -45,8 +45,8 @@ export const THEME_OPTIONS: ThemeOption[] = [
   {
     id: 'neumorphism',
     label: 'Neumorphisme',
-    description: 'Surfaces douces sculptées en relief (ombres convexes & concaves).',
-    swatches: ['#e6ecf4', '#c3cedd', '#5271ff'],
+    description: 'Surfaces douces et aérées sculptées en relief léger.',
+    swatches: ['#eef2f7', '#d1dbe8', '#6378f6'],
   },
 ];
 
@@ -221,10 +221,10 @@ export function showToast(message: string, variant: ToastVariant = 'default'): v
 }
 
 export function resolveConfirmModal(confirmed: boolean): void {
-  const modal = document.querySelector<HTMLDsModalElement>('#v2n-confirm-modal');
-  if (modal) modal.shown = false;
   const r = confirmResolver;
   confirmResolver = null;
+  const modal = document.querySelector<HTMLDsModalElement>('#v2n-confirm-modal');
+  if (modal && modal.shown) modal.shown = false;
   r?.(confirmed);
 }
 
