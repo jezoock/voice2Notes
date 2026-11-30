@@ -62,6 +62,7 @@ jobs:
           test -f dist/index.html
           test -f dist/css/dark.css
           test -f dist/css/light.css
+          test -f dist/css/neumorphism.css
           test -f dist/dot-stash/dot-stash.esm.js
           test -f dist/build/voice2notes.esm.js
           ls dist/dot-stash/p-*.entry.js | head -n 5
@@ -69,6 +70,10 @@ jobs:
           for tag in v2n-app v2n-nav v2n-dictaphone v2n-proposals v2n-explorer v2n-assistant v2n-settings; do
             grep -q "$tag" dist/build/voice2notes.esm.js || { echo "Missing compiled Stencil component: $tag" >&2; exit 1; }
           done
+          if grep -rn "<button" src/components/; then
+            echo "All action buttons must use <ds-trigger> instead of raw <button>" >&2
+            exit 1
+          fi
 
   tauri-backend:
     name: Tauri v2 Backend (fmt, clippy, check)

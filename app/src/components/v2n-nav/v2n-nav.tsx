@@ -1,5 +1,5 @@
 import { Component, Prop, State, h } from '@stencil/core';
-import { setActiveView, subscribeStore, type ViewId } from '../../state/app-store';
+import { subscribeStore, type ViewId } from '../../state/app-store';
 
 @Component({
   tag: 'v2n-nav',
@@ -49,15 +49,17 @@ export class V2nNav {
       return (
         <nav class="v2n-bottom-tabs" aria-label="Navigation rapide">
           {items.map((item) => (
-            <button
-              type="button"
+            <ds-trigger
+              key={item.id}
+              target="#v2n-app"
+              action={`navigate:${JSON.stringify([item.id])}`}
+              type="control"
               class="v2n-bottom-tabs__btn"
               aria-current={this.activeView === item.id ? 'page' : undefined}
-              onClick={() => setActiveView(item.id)}
             >
               <ds-icon type={item.icon}></ds-icon>
               <span>{item.shortLabel}</span>
-            </button>
+            </ds-trigger>
           ))}
         </nav>
       );
@@ -66,15 +68,17 @@ export class V2nNav {
     return (
       <nav class="v2n-nav-list" aria-label="Vues principales">
         {items.map((item) => (
-          <button
-            type="button"
+          <ds-trigger
+            key={item.id}
+            target="#v2n-app"
+            action={`navigate:${JSON.stringify([item.id])}`}
+            type="control"
             class="v2n-nav-item"
             aria-current={this.activeView === item.id ? 'page' : undefined}
-            onClick={() => setActiveView(item.id)}
           >
             <ds-icon type={item.icon}></ds-icon>
             <span>{item.label}</span>
-          </button>
+          </ds-trigger>
         ))}
       </nav>
     );

@@ -1,0 +1,273 @@
+// Thème Neumorphisme voice2Notes compilé directement depuis le moteur SCSS de dot-stash.
+@use 'dot-stash/scss/engine' with (
+  $colors: (
+    primary: (
+      darker: #3451d1,
+      dark: #425ee8,
+      base: #5271ff,
+      light: rgb(82 113 255 / 14%),
+    ),
+    secondary: (
+      darker: #1e293b,
+      dark: #334155,
+      base: #475569,
+      light: #94a3b8,
+    ),
+    gray: (
+      white: #e6ecf4,
+      lightest: #e6ecf4,
+      lighter: #dde5f0,
+      light: #cfd9e6,
+      base: #aebcd0,
+      dark: #5b6b82,
+      darker: #334155,
+      darkest: #1e293b,
+      black: #0f172a,
+    ),
+    status: (
+      success: #10b981,
+      warning: #f59e0b,
+      error: #ef4444,
+      info: #5271ff,
+      busy: #64748b,
+      disabled: #94a3b8,
+      discount: #ef4444,
+      new: #06b6d4,
+    ),
+    input: (
+      caret: #5271ff,
+      unchecked: #94a3b8,
+      checked: #5271ff,
+      disabled: #cbd5e1,
+      track: #d4deeb,
+      track-disabled: #e2e8f0,
+      knob: #ffffff,
+      knob-checked: #ffffff,
+      knob-disabled: #e2e8f0,
+    ),
+    shadow: (
+      base: rgb(163 177 198 / 45%),
+      strong: rgb(15 23 42 / 35%),
+    ),
+    indicator: (
+      base: #5271ff,
+      active: #3451d1,
+    ),
+  )
+);
+
+@use 'dot-stash/scss/themes/default';
+@use './app';
+
+:root {
+  color-scheme: light;
+  --neu-surface: #e6ecf4;
+  --neu-surface-alt: #edf2f8;
+  --neu-light: #ffffff;
+  --neu-dark: #c3cedd;
+  --neu-shadow-out: 7px 7px 16px var(--neu-dark), -7px -7px 16px var(--neu-light);
+  --neu-shadow-out-sm: 4px 4px 10px var(--neu-dark), -4px -4px 10px var(--neu-light);
+  --neu-shadow-in: inset 4px 4px 9px var(--neu-dark), inset -4px -4px 9px var(--neu-light);
+  --neu-shadow-in-sm: inset 2px 2px 5px var(--neu-dark), inset -2px -2px 5px var(--neu-light);
+}
+
+body,
+v2n-app {
+  background: var(--neu-surface);
+}
+
+// Barre supérieure & rail latéral sculptés en relief doux
+.v2n-topbar {
+  background: var(--neu-surface);
+  border-bottom: 0;
+  box-shadow: 0 6px 14px rgb(195 206 221 / 55%);
+}
+
+.v2n-desktop-rail {
+  background: var(--neu-surface);
+  border-right: 0;
+  box-shadow: 6px 0 16px rgb(195 206 221 / 50%);
+}
+
+.v2n-bottom-tabs {
+  background: var(--neu-surface);
+  border-top: 0;
+  box-shadow: 0 -6px 14px rgb(195 206 221 / 60%);
+}
+
+// Cartes principales extrudées
+ds-block.v2n-card,
+.v2n-settings-header {
+  background: var(--neu-surface);
+  border: 1px solid rgb(255 255 255 / 55%);
+  border-radius: 1.15rem;
+  box-shadow: var(--neu-shadow-out);
+}
+
+// Sous-surfaces et tuiles
+.v2n-subform,
+.v2n-kpi-tile,
+.v2n-usage-row,
+.v2n-docker-tile,
+.v2n-entry-row,
+.v2n-commit-row,
+.v2n-reply-box {
+  background: var(--neu-surface);
+  border: 1px solid rgb(255 255 255 / 45%);
+  border-radius: 0.9rem;
+  box-shadow: var(--neu-shadow-out-sm);
+}
+
+// Champs de formulaire creusés (effet concave)
+input:not([type='checkbox'], [type='radio'], [type='range']),
+select,
+textarea,
+.v2n-logs-box,
+.v2n-diff-box,
+.v2n-markdown-preview,
+.v2n-transcript-box {
+  background: var(--neu-surface-alt);
+  border: 1px solid rgb(255 255 255 / 55%);
+  border-radius: 0.75rem;
+  box-shadow: var(--neu-shadow-in-sm);
+  color: var(--ds-color-gray-darkest);
+
+  &:focus {
+    outline: none;
+    border-color: var(--ds-color-primary-base);
+    box-shadow: var(--neu-shadow-in-sm), 0 0 0 3px rgb(82 113 255 / 18%);
+  }
+}
+
+// Boutons ds-trigger extrudés au repos, enfoncés au clic
+ds-trigger.ds-button {
+  border-radius: 0.8rem;
+  border: 1px solid rgb(255 255 255 / 60%);
+  box-shadow: var(--neu-shadow-out-sm);
+  transition: box-shadow 0.14s ease, transform 0.14s ease, background-color 0.14s ease;
+
+  &:not([disabled]):hover {
+    transform: translateY(-1px);
+  }
+
+  &:not([disabled]):active {
+    transform: translateY(0);
+    box-shadow: var(--neu-shadow-in-sm);
+  }
+
+  &.--stl-1 {
+    --ds-trigger-background: linear-gradient(145deg, #5c7aff, #4462eb);
+    --ds-trigger-border-color: transparent;
+    --ds-trigger-color: #ffffff;
+    --ds-trigger-hover-background: linear-gradient(145deg, #6481ff, #3b58e0);
+    --ds-trigger-hover-color: #ffffff;
+    background: linear-gradient(145deg, #5c7aff, #4462eb);
+    box-shadow: 5px 5px 12px var(--neu-dark), -4px -4px 10px var(--neu-light);
+  }
+
+  &.--stl-2,
+  &.--stl-3 {
+    --ds-trigger-background: var(--neu-surface);
+    --ds-trigger-border-color: rgb(255 255 255 / 55%);
+    --ds-trigger-color: var(--ds-color-gray-darkest);
+    --ds-trigger-hover-background: var(--neu-surface-alt);
+    --ds-trigger-hover-color: var(--ds-color-primary-darker);
+  }
+
+  &.--danger {
+    background: linear-gradient(145deg, #f25555, #dc2626);
+    --ds-trigger-color: #ffffff;
+    --ds-trigger-hover-color: #ffffff;
+  }
+}
+
+// Navigation latérale & onglets mobiles en relief / enfoncé à l'état actif
+.v2n-nav-item,
+.v2n-bottom-tabs__btn,
+.v2n-chip,
+.v2n-choice-card,
+.v2n-theme-card {
+  background: var(--neu-surface);
+  border: 1px solid rgb(255 255 255 / 55%);
+  border-radius: 0.85rem;
+  box-shadow: var(--neu-shadow-out-sm);
+
+  &:hover {
+    background: var(--neu-surface-alt);
+  }
+
+  &[aria-current='page'],
+  &[aria-pressed='true'],
+  &.is-active {
+    background: var(--neu-surface);
+    box-shadow: var(--neu-shadow-in);
+    color: var(--ds-color-primary-darker);
+  }
+}
+
+// Bouton dictaphone circulaire en dôme neumorphique
+.v2n-record-btn {
+  background: linear-gradient(145deg, #5c7aff, #4462eb);
+  border: 4px solid var(--neu-surface);
+  box-shadow: 10px 10px 22px var(--neu-dark), -10px -10px 22px var(--neu-light);
+
+  &:active {
+    box-shadow: var(--neu-shadow-in);
+  }
+
+  &.is-recording {
+    background: linear-gradient(145deg, #f45d5d, #dc2626);
+    box-shadow:
+      0 0 0 6px rgb(239 68 68 / 18%),
+      10px 10px 22px var(--neu-dark),
+      -10px -10px 22px var(--neu-light);
+  }
+}
+
+// Onglets Paramètres (ds-panel-group type="tab")
+.v2n-settings-tabs {
+  > ds-panel > .ds-panel__title {
+    border-bottom: 0;
+    border-radius: 0.85rem;
+    background: var(--neu-surface);
+    box-shadow: var(--neu-shadow-out-sm);
+    margin-bottom: 1.1rem;
+  }
+
+  > ds-panel[expanded] > .ds-panel__title {
+    box-shadow: var(--neu-shadow-in);
+    color: var(--ds-color-primary-darker);
+  }
+}
+
+// Alertes, badges, barres & modales
+ds-alert .ds-alert {
+  background: var(--neu-surface);
+  border-radius: 0.85rem;
+  box-shadow: var(--neu-shadow-out-sm);
+}
+
+ds-badge {
+  --ds-badge-color: #ffffff;
+  color: #ffffff;
+}
+
+ds-modal .ds-modal {
+  background: var(--neu-surface);
+  border: 1px solid rgb(255 255 255 / 60%);
+  border-radius: 1.2rem;
+  box-shadow: var(--neu-shadow-out);
+}
+
+ds-toaster {
+  --ds-toaster-background: #334155;
+  --ds-toaster-color: #f8fafc;
+}
+
+.v2n-usage-bar,
+.v2n-meter {
+  background: var(--neu-surface);
+  box-shadow: var(--neu-shadow-in-sm);
+}
+
+@include engine.ds-icon-tokens();

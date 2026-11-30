@@ -1,10 +1,9 @@
-import { Component, State, h } from '@stencil/core';
+import { Component, Method, State, h } from '@stencil/core';
 import {
   dockerFreeLlmControl,
   dockerFreeLlmInstall,
   dockerFreeLlmLogs,
   dockerFreeLlmStatus,
-  openExternalUrl,
   openVaultInExplorer,
   pickVaultFolder,
   probeLlmInstances,
@@ -14,11 +13,11 @@ import {
   syncNow,
 } from '../../services/tauri-bridge';
 import {
+  THEME_OPTIONS,
   confirmAction,
   getStoreState,
   isDesktopPlatform,
   notifyVaultMutated,
-  refreshConfigAndUsage,
   refreshLlmUsage,
   refreshStatus,
   refreshThemes,
@@ -28,7 +27,7 @@ import {
   subscribeStore,
   type SharedAppState,
 } from '../../state/app-store';
-import { openAndroidShortcutSettings } from '../../services/voice-native';
+import { openAndroidShortcutSettings, type AndroidShortcutTarget } from '../../services/voice-native';
 import type {
   AppConfig,
   BackupTargetConfig,
@@ -328,15 +327,7 @@ export class V2nSettings {
     }
   }
 
-  private async handleOpenUrl(url: string): Promise<void> {
-    try {
-      await openExternalUrl(url);
-    } catch (err) {
-      showToast(`Impossible d'ouvrir le lien : ${String(err)}`, 'error');
-    }
-  }
-
-  private async handleSave(ev?: Event): Promise<AppConfig | null> {
+  private async handleSave(ev?: Event, notifySuccess = Boolean(ev)): Promise<AppConfig | null> {
     ev?.preventDefault();
     if (!this.draft) return null;
     if (!this.draft.vault_path.trim()) {
@@ -358,7 +349,7 @@ export class V2nSettings {
       await refreshThemes();
       await refreshStatus();
       notifyVaultMutated();
-      if (ev) showToast('Paramètres enregistrés', 'success');
+      if (notifySuccess) showToast('Paramètres enregistrés', 'success');
       return saved;
     } catch (err) {
       showToast(`Erreur sauvegarde : ${String(err)}`, 'error');
@@ -510,6 +501,103 @@ export class V2nSettings {
     }
   }
 
+  // ==========================================================================
+  // Actions invocables via <ds-trigger target="#v2n-settings" action="...">
+  // ==========================================================================
+
+  @Method()
+  async saveSettings(): Promise<void> {
+    await this.handleSave(undefined, true);
+  }
+
+  @Method()
+  async probeAll(): Promise<void> {
+    await this.handleProbeAll();
+  }
+
+  @Method()
+  async probeSingleById(sourceId: string): Promise<void> {
+    const src = this.draft?.llm.external_sources?.find((s) => s.id === sourceId);
+    if (src) await this.handleProbeSingle(src);
+  }
+
+  @Method()
+  async addPresetByKey(presetKey: string): Promise<void> {
+    const preset = PRESETS.find((p) => p.key === presetKey);
+    if (preset) this.addPreset(preset);
+  }
+
+  @Method()
+  async moveExternalById(sourceId: string, delta: -1 | 1): Promise<void> {
+    this.moveExternal(sourceId, delta);
+  }
+
+  @Method()
+  async removeExternalById(sourceId: string): Promise<void> {
+    const src = this.draft?.llm.external_sources?.find((s) => s.id === sourceId);
+    if (src) await this.removeExternal(src);
+  }
+
+  @Method()
+  async setLocalUrl(url: string): Promise<void> {
+    this.patchDraft((c) => {
+      c.llm.primary_local.base_url = url;
+    });
+  }
+
+  @Method()
+  async pickFolder(): Promise<void> {
+    await this.handlePickFolder();
+  }
+
+  @Method()
+  async openVault(): Promise<void> {
+    try {
+      await openVaultInExplorer();
+    } catch (err) {
+      showToast(`Impossible d'ouvrir : ${String(err)}`, 'error');
+    }
+  }
+
+  @Method()
+  async syncVault(): Promise<void> {
+    await this.handleSync();
+  }
+
+  @Method()
+  async resetUsage(): Promise<void> {
+    await this.handleResetUsage();
+  }
+
+  @Method()
+  async refreshDocker(): Promise<void> {
+    await this.refreshDockerStatus(false);
+  }
+
+  @Method()
+  async dockerInstall(): Promise<void> {
+    await this.handleDockerInstall();
+  }
+
+  @Method()
+  async dockerControl(action: DockerControlAction, removeVolume = false): Promise<void> {
+    await this.handleDockerControl(action, removeVolume);
+  }
+
+  @Method()
+  async loadDockerLogs(): Promise<void> {
+    await this.handleLoadDockerLogs();
+  }
+
+  @Method()
+  async openAndroidShortcut(target: AndroidShortcutTarget): Promise<void> {
+    try {
+      await openAndroidShortcutSettings(target);
+    } catch (err) {
+      showToast(`Impossible d'ouvrir : ${String(err)}`, 'error');
+    }
+  }
+
   private renderDiagnosticAlert(label: string, diag: InstanceDiagnostic) {
     const type = diag.competent_ready ? 'success' : diag.reachable ? 'warning' : 'error';
     const text = diag.competent_ready
@@ -521,6 +609,60 @@ export class V2nSettings {
       <ds-alert type={type} heading={label}>
         {text}
       </ds-alert>
+    );
+  }
+
+  private renderThemeCard() {
+    const currentTheme = this.shared.theme;
+    return (
+      <ds-block section class="v2n-card" label="Thème et apparence">
+        <div class="v2n-stack">
+          <div class="v2n-list-header">
+            <div>
+              <ds-title block>
+                <h2>Thème visuel de l'application</h2>
+              </ds-title>
+              <p class="v2n-muted">
+                Chaque thème est compilé directement depuis le moteur SCSS <code>dot-stash</code> et
+                s'applique instantanément sans rechargement.
+              </p>
+            </div>
+            <ds-badge type="info">
+              Actif : {THEME_OPTIONS.find((t) => t.id === currentTheme)?.label ?? currentTheme}
+            </ds-badge>
+          </div>
+
+          <div class="v2n-theme-grid" role="radiogroup" aria-label="Choisir un thème">
+            {THEME_OPTIONS.map((opt) => {
+              const active = currentTheme === opt.id;
+              return (
+                <ds-trigger
+                  key={opt.id}
+                  target="#v2n-app"
+                  action={`setTheme:${JSON.stringify([opt.id])}`}
+                  type="control"
+                  class={{ 'v2n-theme-card': true, 'is-active': active }}
+                  aria-pressed={String(active)}
+                >
+                  <div class="v2n-theme-card__head">
+                    <strong>{opt.label}</strong>
+                    <div class="v2n-theme-swatches" aria-hidden="true">
+                      {opt.swatches.map((hex) => (
+                        <span
+                          class="v2n-theme-swatch"
+                          style={{ backgroundColor: hex }}
+                        ></span>
+                      ))}
+                    </div>
+                  </div>
+                  <span class="v2n-muted">{opt.description}</span>
+                  {active && <ds-badge type="success">Sélectionné</ds-badge>}
+                </ds-trigger>
+              );
+            })}
+          </div>
+        </div>
+      </ds-block>
     );
   }
 
@@ -566,10 +708,11 @@ export class V2nSettings {
                 </ds-badge>
               )}
               <ds-trigger
+                target="#v2n-settings"
+                action="refreshDocker"
                 type="button"
                 mods="sm,stl-3"
                 disabled={this.dockerLoading || busy}
-                onClick={() => void this.refreshDockerStatus(false)}
               >
                 <ds-icon type="arrows-cw"></ds-icon>
                 <span>{this.dockerLoading ? 'Vérification…' : 'Vérifier'}</span>
@@ -612,9 +755,10 @@ export class V2nSettings {
                     {!st.docker_installed && (
                       <div class="v2n-actions-row">
                         <ds-trigger
+                          target="#v2n-app"
+                          action={`openExternal:${JSON.stringify([DOCKER_DESKTOP_URL])}`}
                           type="button"
                           mods="sm,stl-2"
-                          onClick={() => void this.handleOpenUrl(DOCKER_DESKTOP_URL)}
                         >
                           <ds-icon type="upload-cloud"></ds-icon>
                           <span>Télécharger Docker Desktop pour Windows</span>
@@ -670,10 +814,11 @@ export class V2nSettings {
 
               <div class="v2n-actions-row">
                 <ds-trigger
+                  target="#v2n-settings"
+                  action="dockerInstall"
                   type="button"
                   mods="sm,stl-1"
                   disabled={busy || !st.docker_running || !st.compose_available}
-                  onClick={() => void this.handleDockerInstall()}
                 >
                   <ds-icon type="play"></ds-icon>
                   <span>
@@ -687,10 +832,11 @@ export class V2nSettings {
 
                 {st.container_exists && !st.container_running && (
                   <ds-trigger
+                    target="#v2n-settings"
+                    action='dockerControl:["start"]'
                     type="button"
                     mods="sm,stl-2"
                     disabled={busy || !st.docker_running}
-                    onClick={() => void this.handleDockerControl('start')}
                   >
                     <ds-icon type="play"></ds-icon>
                     <span>{this.dockerBusyAction === 'start' ? 'Démarrage…' : 'Démarrer'}</span>
@@ -699,10 +845,11 @@ export class V2nSettings {
 
                 {st.container_running && (
                   <ds-trigger
+                    target="#v2n-settings"
+                    action='dockerControl:["restart"]'
                     type="button"
                     mods="sm,stl-2"
                     disabled={busy || !st.docker_running}
-                    onClick={() => void this.handleDockerControl('restart')}
                   >
                     <ds-icon type="arrows-cw"></ds-icon>
                     <span>
@@ -713,10 +860,11 @@ export class V2nSettings {
 
                 {st.container_running && (
                   <ds-trigger
+                    target="#v2n-settings"
+                    action='dockerControl:["stop"]'
                     type="button"
                     mods="sm,stl-3"
                     disabled={busy || !st.docker_running}
-                    onClick={() => void this.handleDockerControl('stop')}
                   >
                     <ds-icon type="stop"></ds-icon>
                     <span>{this.dockerBusyAction === 'stop' ? 'Arrêt…' : 'Arrêter'}</span>
@@ -725,10 +873,11 @@ export class V2nSettings {
 
                 {st.compose_exists && (
                   <ds-trigger
+                    target="#v2n-settings"
+                    action='dockerControl:["update"]'
                     type="button"
                     mods="sm,stl-2"
                     disabled={busy || !st.docker_running}
-                    onClick={() => void this.handleDockerControl('update')}
                   >
                     <ds-icon type="upload-cloud"></ds-icon>
                     <span>
@@ -739,9 +888,10 @@ export class V2nSettings {
 
                 {(st.api_healthy || st.container_running) && (
                   <ds-trigger
+                    target="#v2n-app"
+                    action={`openExternal:${JSON.stringify([st.dashboard_url])}`}
                     type="button"
                     mods="sm,stl-2"
-                    onClick={() => void this.handleOpenUrl(st.dashboard_url)}
                   >
                     <ds-icon type="eye"></ds-icon>
                     <span>Ouvrir Dashboard ({st.dashboard_url})</span>
@@ -750,10 +900,11 @@ export class V2nSettings {
 
                 {st.compose_exists && (
                   <ds-trigger
+                    target="#v2n-settings"
+                    action="loadDockerLogs"
                     type="button"
                     mods="sm,stl-3"
                     disabled={busy}
-                    onClick={() => void this.handleLoadDockerLogs()}
                   >
                     <ds-icon type="doc"></ds-icon>
                     <span>{this.dockerBusyAction === 'logs' ? 'Lecture…' : 'Voir les logs'}</span>
@@ -762,10 +913,11 @@ export class V2nSettings {
 
                 {st.container_exists && (
                   <ds-trigger
+                    target="#v2n-settings"
+                    action='dockerControl:["remove",false]'
                     type="button"
                     mods="sm,stl-1,danger"
                     disabled={busy || !st.docker_running}
-                    onClick={() => void this.handleDockerControl('remove', false)}
                   >
                     <ds-icon type="trash"></ds-icon>
                     <span>Supprimer</span>
@@ -828,20 +980,20 @@ export class V2nSettings {
             </div>
             <div class="v2n-actions-row">
               <ds-trigger
+                target="#v2n-app"
+                action="refreshUsage"
                 type="button"
                 mods="sm,stl-2"
-                onClick={() =>
-                  void refreshLlmUsage().then(() => showToast('Consommation actualisée'))
-                }
               >
                 <ds-icon type="arrows-cw"></ds-icon>
                 <span>Actualiser</span>
               </ds-trigger>
               <ds-trigger
+                target="#v2n-settings"
+                action="resetUsage"
                 type="button"
                 mods="sm,stl-3"
                 disabled={usage.total_requests === 0 && usage.by_model.length === 0}
-                onClick={() => void this.handleResetUsage()}
               >
                 <ds-icon type="trash"></ds-icon>
                 <span>Réinitialiser</span>
@@ -939,9 +1091,10 @@ export class V2nSettings {
               )}
               <div>
                 <ds-trigger
+                  target="#v2n-app"
+                  action="reloadConfig"
                   type="button"
                   mods="sm,stl-1"
-                  onClick={() => void refreshConfigAndUsage()}
                 >
                   <ds-icon type="arrows-cw"></ds-icon>
                   <span>Recharger les paramètres</span>
@@ -980,24 +1133,29 @@ export class V2nSettings {
             </ds-title>
             <p class="v2n-muted">
               Organisés par thème : Dépôt Git, FreeLLMAPI &amp; Docker, Sources IA externes,
-              Consommation et Voix.
+              Consommation, Apparence &amp; Voix.
             </p>
           </div>
           <div class="v2n-actions-row">
             <ds-trigger
+              target="#v2n-settings"
+              action="probeAll"
               type="button"
               mods="sm,stl-2"
               disabled={this.probing}
-              onClick={() => void this.handleProbeAll()}
             >
               <ds-icon type="arrows-cw"></ds-icon>
               <span>{this.probing ? 'Test IA…' : 'Tester les LLM'}</span>
             </ds-trigger>
-            <ds-trigger type="button" mods="sm,stl-1" disabled={this.saving}>
-              <button type="submit" disabled={this.saving}>
-                <ds-icon type="ok"></ds-icon>
-                <span>{this.saving ? 'Enregistrement…' : 'Enregistrer'}</span>
-              </button>
+            <ds-trigger
+              target="#v2n-settings"
+              action="saveSettings"
+              type="button"
+              mods="sm,stl-1"
+              disabled={this.saving}
+            >
+              <ds-icon type="ok"></ds-icon>
+              <span>{this.saving ? 'Enregistrement…' : 'Enregistrer'}</span>
             </ds-trigger>
           </div>
         </div>
@@ -1051,21 +1209,19 @@ export class V2nSettings {
                     {desktop && (
                       <div class="v2n-actions-row">
                         <ds-trigger
+                          target="#v2n-settings"
+                          action="pickFolder"
                           type="button"
                           mods="sm,stl-2"
-                          onClick={() => void this.handlePickFolder()}
                         >
                           <ds-icon type="folder"></ds-icon>
                           <span>Parcourir…</span>
                         </ds-trigger>
                         <ds-trigger
+                          target="#v2n-settings"
+                          action="openVault"
                           type="button"
                           mods="sm,stl-3"
-                          onClick={() =>
-                            void openVaultInExplorer().catch((err) =>
-                              showToast(`Impossible d'ouvrir : ${String(err)}`, 'error'),
-                            )
-                          }
                         >
                           <ds-icon type="folder-open"></ds-icon>
                           <span>Ouvrir</span>
@@ -1275,10 +1431,11 @@ export class V2nSettings {
 
                   <div class="v2n-actions-row">
                     <ds-trigger
+                      target="#v2n-settings"
+                      action="syncVault"
                       type="button"
                       mods="sm,stl-2"
                       disabled={this.syncing}
-                      onClick={() => void this.handleSync()}
                     >
                       <ds-icon type="upload-cloud"></ds-icon>
                       <span>
@@ -1365,28 +1522,22 @@ export class V2nSettings {
                       />
                       <span>Activer l'instance locale</span>
                     </label>
-                    <button
-                      type="button"
+                    <ds-trigger
+                      target="#v2n-settings"
+                      action='setLocalUrl:["http://127.0.0.1:3001/v1"]'
+                      type="control"
                       class="v2n-chip"
-                      onClick={() =>
-                        this.patchDraft(
-                          (c) => (c.llm.primary_local.base_url = 'http://127.0.0.1:3001/v1'),
-                        )
-                      }
                     >
                       Port Docker (3001)
-                    </button>
-                    <button
-                      type="button"
+                    </ds-trigger>
+                    <ds-trigger
+                      target="#v2n-settings"
+                      action='setLocalUrl:["http://127.0.0.1:31415/v1"]'
+                      type="control"
                       class="v2n-chip"
-                      onClick={() =>
-                        this.patchDraft(
-                          (c) => (c.llm.primary_local.base_url = 'http://127.0.0.1:31415/v1'),
-                        )
-                      }
                     >
                       Port Desktop Windows (31415)
-                    </button>
+                    </ds-trigger>
                   </div>
 
                   <div class="v2n-grid-2">
@@ -1472,10 +1623,11 @@ export class V2nSettings {
 
                   <div class="v2n-actions-row">
                     <ds-trigger
+                      target="#v2n-settings"
+                      action="probeAll"
                       type="button"
                       mods="sm,stl-1"
                       disabled={this.probing}
-                      onClick={() => void this.handleProbeAll()}
                     >
                       <ds-icon type="arrows-cw"></ds-icon>
                       <span>
@@ -1523,14 +1675,15 @@ export class V2nSettings {
 
                   <div class="v2n-chip-row" aria-label="Ajouter une source externe">
                     {PRESETS.map((p) => (
-                      <button
-                        type="button"
-                        class="v2n-chip"
+                      <ds-trigger
                         key={p.key}
-                        onClick={() => this.addPreset(p)}
+                        target="#v2n-settings"
+                        action={`addPresetByKey:${JSON.stringify([p.key])}`}
+                        type="control"
+                        class="v2n-chip"
                       >
                         {p.label}
-                      </button>
+                      </ds-trigger>
                     ))}
                   </div>
 
@@ -1565,10 +1718,11 @@ export class V2nSettings {
                               </div>
                               <div class="v2n-actions-row">
                                 <ds-trigger
+                                  target="#v2n-settings"
+                                  action={`probeSingleById:${JSON.stringify([src.id])}`}
                                   type="button"
                                   mods="xs,stl-2"
                                   disabled={this.probingSourceId === src.id}
-                                  onClick={() => void this.handleProbeSingle(src)}
                                 >
                                   <ds-icon type="arrows-cw"></ds-icon>
                                   <span>
@@ -1576,28 +1730,31 @@ export class V2nSettings {
                                   </span>
                                 </ds-trigger>
                                 <ds-trigger
+                                  target="#v2n-settings"
+                                  action={`moveExternalById:${JSON.stringify([src.id, -1])}`}
                                   type="button"
                                   mods="xs,stl-3"
                                   disabled={idx === 0}
                                   label="Monter"
-                                  onClick={() => this.moveExternal(src.id, -1)}
                                 >
                                   <ds-icon type="up"></ds-icon>
                                 </ds-trigger>
                                 <ds-trigger
+                                  target="#v2n-settings"
+                                  action={`moveExternalById:${JSON.stringify([src.id, 1])}`}
                                   type="button"
                                   mods="xs,stl-3"
                                   disabled={idx === externals.length - 1}
                                   label="Descendre"
-                                  onClick={() => this.moveExternal(src.id, 1)}
                                 >
                                   <ds-icon type="down"></ds-icon>
                                 </ds-trigger>
                                 <ds-trigger
+                                  target="#v2n-settings"
+                                  action={`removeExternalById:${JSON.stringify([src.id])}`}
                                   type="button"
                                   mods="xs,stl-1,danger"
                                   label="Supprimer"
-                                  onClick={() => void this.removeExternal(src)}
                                 >
                                   <ds-icon type="trash"></ds-icon>
                                 </ds-trigger>
@@ -1762,10 +1919,11 @@ export class V2nSettings {
 
                   <div class="v2n-actions-row">
                     <ds-trigger
+                      target="#v2n-settings"
+                      action="probeAll"
                       type="button"
                       mods="sm,stl-1"
                       disabled={this.probing}
-                      onClick={() => void this.handleProbeAll()}
                     >
                       <ds-icon type="arrows-cw"></ds-icon>
                       <span>
@@ -1802,17 +1960,19 @@ export class V2nSettings {
             <div class="v2n-stack">{this.renderUsageCard()}</div>
           </ds-panel>
 
-          {/* ONGLET 5 : Voix & Application */}
+          {/* ONGLET 5 : Apparence & Voix */}
           <ds-panel
             expanded={this.activeTab === 'voice-app'}
             onPanelShow={(ev) => this.selectTab('voice-app', ev)}
           >
             <span slot="title" class="v2n-tab-title">
-              <ds-icon type="cog"></ds-icon>
-              <span>Voix &amp; Application</span>
+              <ds-icon type="star"></ds-icon>
+              <span>Apparence &amp; Voix</span>
             </span>
 
             <div class="v2n-stack">
+              {this.renderThemeCard()}
+
               <ds-block section class="v2n-card" label="Voix et langue Whisper">
                 <div class="v2n-stack">
                   <ds-title block>
@@ -1889,25 +2049,19 @@ export class V2nSettings {
                     </p>
                     <div class="v2n-actions-row">
                       <ds-trigger
+                        target="#v2n-settings"
+                        action='openAndroidShortcut:["assistant"]'
                         type="button"
                         mods="sm,stl-2"
-                        onClick={() =>
-                          void openAndroidShortcutSettings('assistant').catch((err) =>
-                            showToast(`Impossible d'ouvrir : ${String(err)}`, 'error'),
-                          )
-                        }
                       >
                         <ds-icon type="sliders"></ds-icon>
                         <span>Assistant vocal par défaut</span>
                       </ds-trigger>
                       <ds-trigger
+                        target="#v2n-settings"
+                        action='openAndroidShortcut:["app_details"]'
                         type="button"
                         mods="sm,stl-3"
-                        onClick={() =>
-                          void openAndroidShortcutSettings('app_details').catch((err) =>
-                            showToast(`Impossible d'ouvrir : ${String(err)}`, 'error'),
-                          )
-                        }
                       >
                         <ds-icon type="cog"></ds-icon>
                         <span>Permissions &amp; batterie</span>
@@ -1921,11 +2075,15 @@ export class V2nSettings {
         </ds-panel-group>
 
         <div class="v2n-actions-row">
-          <ds-trigger type="button" mods="sm,stl-1" disabled={this.saving}>
-            <button type="submit" disabled={this.saving}>
-              <ds-icon type="ok"></ds-icon>
-              <span>{this.saving ? 'Enregistrement…' : 'Enregistrer tous les paramètres'}</span>
-            </button>
+          <ds-trigger
+            target="#v2n-settings"
+            action="saveSettings"
+            type="button"
+            mods="sm,stl-1"
+            disabled={this.saving}
+          >
+            <ds-icon type="ok"></ds-icon>
+            <span>{this.saving ? 'Enregistrement…' : 'Enregistrer tous les paramètres'}</span>
           </ds-trigger>
         </div>
       </form>

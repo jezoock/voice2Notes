@@ -19,7 +19,44 @@ import {
 import { getNativeRecorderStatus } from '../services/voice-native';
 
 export type ViewId = 'dictaphone' | 'proposals' | 'explorer' | 'assistant' | 'settings';
+export type ThemeId = 'dark' | 'light' | 'neumorphism';
 export type ToastVariant = 'default' | 'success' | 'warning' | 'error';
+
+export interface ThemeOption {
+  id: ThemeId;
+  label: string;
+  description: string;
+  swatches: [string, string, string];
+}
+
+export const THEME_OPTIONS: ThemeOption[] = [
+  {
+    id: 'dark',
+    label: 'Sombre',
+    description: 'Interface sombre contrastée pour limiter la fatigue visuelle.',
+    swatches: ['#0b1120', '#182234', '#3b82f6'],
+  },
+  {
+    id: 'light',
+    label: 'Clair',
+    description: 'Thème lumineux et épuré, lisible en plein jour.',
+    swatches: ['#ffffff', '#f1f5f9', '#2563eb'],
+  },
+  {
+    id: 'neumorphism',
+    label: 'Neumorphisme',
+    description: 'Surfaces douces sculptées en relief (ombres convexes & concaves).',
+    swatches: ['#e6ecf4', '#c3cedd', '#5271ff'],
+  },
+];
+
+export function isValidTheme(value: string | null | undefined): value is ThemeId {
+  return value === 'dark' || value === 'light' || value === 'neumorphism';
+}
+
+export function getThemeLabel(theme: ThemeId): string {
+  return THEME_OPTIONS.find((t) => t.id === theme)?.label ?? 'Sombre';
+}
 
 export interface ConfirmOptions {
   title: string;
@@ -39,7 +76,7 @@ export interface PendingAudioTranscription {
 
 export interface SharedAppState {
   activeView: ViewId;
-  theme: 'dark' | 'light';
+  theme: ThemeId;
   railCollapsed: boolean;
   status: AppStatus | null;
   config: AppConfig | null;
@@ -57,10 +94,11 @@ export interface SharedAppState {
 
 type Listener = (state: SharedAppState) => void;
 
-let initialTheme: 'dark' | 'light' = 'dark';
+let initialTheme: ThemeId = 'dark';
 let initialRailCollapsed = false;
 try {
-  if (localStorage.getItem('v2n-theme') === 'light') initialTheme = 'light';
+  const savedTheme = localStorage.getItem('v2n-theme');
+  if (isValidTheme(savedTheme)) initialTheme = savedTheme;
   initialRailCollapsed = localStorage.getItem('v2n-rail-collapsed') === '1';
 } catch {
   // Ignore storage restrictions
@@ -140,17 +178,28 @@ export function setActiveView(view: ViewId): void {
   if (view === 'settings') void refreshConfigAndUsage();
 }
 
-export function toggleTheme(): void {
-  state.theme = state.theme === 'dark' ? 'light' : 'dark';
-  document.documentElement.setAttribute('data-theme', state.theme);
+export function setTheme(theme: ThemeId): void {
+  if (!isValidTheme(theme)) return;
+  state.theme = theme;
+  document.documentElement.setAttribute('data-theme', theme);
   const link = document.querySelector<HTMLLinkElement>('#v2n-theme-css');
-  if (link) link.setAttribute('href', `/css/${state.theme}.css`);
+  if (link) link.setAttribute('href', `/css/${theme}.css`);
   try {
-    localStorage.setItem('v2n-theme', state.theme);
+    localStorage.setItem('v2n-theme', theme);
   } catch {
     // Ignore
   }
   notify();
+}
+
+export function cycleTheme(): void {
+  const idx = THEME_OPTIONS.findIndex((t) => t.id === state.theme);
+  const next = THEME_OPTIONS[(idx + 1) % THEME_OPTIONS.length].id;
+  setTheme(next);
+}
+
+export function toggleTheme(): void {
+  cycleTheme();
 }
 
 export function toggleRail(): void {
