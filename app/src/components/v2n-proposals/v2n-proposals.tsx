@@ -1,4 +1,4 @@
-import { Component, State, h } from '@stencil/core';
+import { Component, Method, State, h } from '@stencil/core';
 import {
   approveProposal,
   previewEditedProposal,
@@ -35,6 +35,44 @@ export class V2nProposals {
     this.unsubscribe?.();
   }
 
+  // ==========================================================================
+  // Actions invocables via <ds-trigger target="#v2n-proposals" action="...">
+  // ==========================================================================
+
+  @Method()
+  async approveById(proposalId: string): Promise<void> {
+    const bundle = this.bundles.find((b) => b.proposal.proposal_id === proposalId);
+    if (!bundle) return;
+    await this.handleApprove(bundle.proposal);
+  }
+
+  @Method()
+  async toggleEditById(proposalId: string): Promise<void> {
+    if (this.editingDraft?.proposal_id === proposalId) {
+      this.editingDraft = null;
+      return;
+    }
+    const bundle = this.bundles.find((b) => b.proposal.proposal_id === proposalId);
+    if (bundle) {
+      this.editingDraft = structuredClone(bundle.proposal);
+    }
+  }
+
+  @Method()
+  async cancelEdit(): Promise<void> {
+    this.editingDraft = null;
+  }
+
+  @Method()
+  async saveEdits(): Promise<void> {
+    await this.handleSaveEdits();
+  }
+
+  @Method()
+  async rejectById(proposalId: string, keepInInbox: boolean): Promise<void> {
+    await this.handleReject(proposalId, keepInInbox);
+  }
+
   private async handleApprove(proposal: ClassificationProposal): Promise<void> {
     this.busyId = proposal.proposal_id;
     try {
@@ -62,8 +100,8 @@ export class V2nProposals {
     }
   }
 
-  private async handleSaveEdits(ev: Event): Promise<void> {
-    ev.preventDefault();
+  private async handleSaveEdits(ev?: Event): Promise<void> {
+    ev?.preventDefault();
     if (!this.editingDraft) return;
     const edited = structuredClone(this.editingDraft);
     try {
@@ -89,9 +127,10 @@ export class V2nProposals {
                 <h2>Propositions IA en attente</h2>
               </ds-title>
               <ds-trigger
+                target="#v2n-app"
+                action="refreshProposals"
                 type="button"
                 mods="sm,stl-2"
-                onClick={() => void refreshProposals()}
               >
                 <ds-icon type="arrows-cw"></ds-icon>
                 <span>Actualiser</span>
@@ -218,16 +257,20 @@ export class V2nProposals {
                       </div>
                     ))}
                     <div class="v2n-actions-row">
-                      <ds-trigger type="button" mods="sm,stl-1">
-                        <button type="submit">
-                          <ds-icon type="ok"></ds-icon>
-                          <span>Mettre à jour l'aperçu</span>
-                        </button>
+                      <ds-trigger
+                        target="#v2n-proposals"
+                        action="saveEdits"
+                        type="button"
+                        mods="sm,stl-1"
+                      >
+                        <ds-icon type="ok"></ds-icon>
+                        <span>Mettre à jour l'aperçu</span>
                       </ds-trigger>
                       <ds-trigger
+                        target="#v2n-proposals"
+                        action="cancelEdit"
                         type="button"
                         mods="sm,stl-2"
-                        onClick={() => (this.editingDraft = null)}
                       >
                         <span>Annuler</span>
                       </ds-trigger>
@@ -257,38 +300,40 @@ export class V2nProposals {
 
                 <div class="v2n-actions-row">
                   <ds-trigger
+                    target="#v2n-proposals"
+                    action={`approveById:${JSON.stringify([proposal.proposal_id])}`}
                     type="button"
                     mods="sm,stl-1"
                     disabled={isBusy || isEditing}
-                    onClick={() => void this.handleApprove(proposal)}
                   >
                     <ds-icon type="ok-circle"></ds-icon>
                     <span>Valider &amp; committer</span>
                   </ds-trigger>
                   <ds-trigger
+                    target="#v2n-proposals"
+                    action={`toggleEditById:${JSON.stringify([proposal.proposal_id])}`}
                     type="button"
                     mods="sm,stl-2"
                     disabled={isBusy}
-                    onClick={() => {
-                      this.editingDraft = isEditing ? null : structuredClone(proposal);
-                    }}
                   >
                     <ds-icon type="pencil"></ds-icon>
                     <span>{isEditing ? 'Fermer édition' : 'Ajuster'}</span>
                   </ds-trigger>
                   <ds-trigger
+                    target="#v2n-proposals"
+                    action={`rejectById:${JSON.stringify([proposal.proposal_id, true])}`}
                     type="button"
                     mods="sm,stl-3"
                     disabled={isBusy}
-                    onClick={() => void this.handleReject(proposal.proposal_id, true)}
                   >
                     <span>Garder en _inbox</span>
                   </ds-trigger>
                   <ds-trigger
+                    target="#v2n-proposals"
+                    action={`rejectById:${JSON.stringify([proposal.proposal_id, false])}`}
                     type="button"
                     mods="sm,stl-1,danger"
                     disabled={isBusy}
-                    onClick={() => void this.handleReject(proposal.proposal_id, false)}
                   >
                     <ds-icon type="trash"></ds-icon>
                     <span>Rejeter</span>

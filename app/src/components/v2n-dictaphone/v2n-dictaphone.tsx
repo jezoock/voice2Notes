@@ -1,4 +1,4 @@
-import { Component, State, h } from '@stencil/core';
+import { Component, Method, State, h } from '@stencil/core';
 import type { PluginListener } from '@tauri-apps/api/core';
 import {
   DesktopAudioRecorder,
@@ -472,8 +472,8 @@ export class V2nDictaphone {
     }
   }
 
-  private async handleStoreCaptured(ev: Event): Promise<void> {
-    ev.preventDefault();
+  private async handleStoreCaptured(ev?: Event): Promise<void> {
+    ev?.preventDefault();
     const cap = this.captured;
     if (!cap) return;
     const isNew = cap.selectedTheme === '__new__' || this.shared.existingThemes.length === 0;
@@ -581,6 +581,70 @@ export class V2nDictaphone {
     }
   }
 
+  // ==========================================================================
+  // Actions invocables via <ds-trigger target="#v2n-dictaphone" action="...">
+  // ==========================================================================
+
+  @Method()
+  async toggleRecord(): Promise<void> {
+    await this.handleToggleRecord();
+  }
+
+  @Method()
+  async discardCaptured(): Promise<void> {
+    await this.handleDiscardCaptured();
+  }
+
+  @Method()
+  async selectRawMode(): Promise<void> {
+    if (!this.captured) return;
+    this.captured = { ...this.captured, mode: 'raw', error: null };
+  }
+
+  @Method()
+  async cleanWithAi(): Promise<void> {
+    await this.handleCleanWithAi();
+  }
+
+  @Method()
+  async autoOrganize(): Promise<void> {
+    await this.handleAutoOrganize();
+  }
+
+  @Method()
+  async storeCaptured(): Promise<void> {
+    await this.handleStoreCaptured();
+  }
+
+  @Method()
+  async submitUtterance(): Promise<void> {
+    const t = this.utteranceInput.trim();
+    if (!t) return;
+    this.utteranceInput = '';
+    await this.handleFeedUtterance(t);
+  }
+
+  @Method()
+  async feedUtterance(text: string): Promise<void> {
+    await this.handleFeedUtterance(text);
+  }
+
+  @Method()
+  async openTextWizard(): Promise<void> {
+    await this.openWizard({
+      audioFilePath: null,
+      audioPreviewUrl: null,
+      mimeType: null,
+      durationMs: 0,
+      sizeBytes: 0,
+    });
+  }
+
+  @Method()
+  async processInbox(): Promise<void> {
+    await this.handleProcessInbox();
+  }
+
   private renderWizard(cap: CapturedDraft) {
     const aiOffline = isAiOffline();
     const busy = cap.processingAi || cap.saving;
@@ -622,10 +686,11 @@ export class V2nDictaphone {
               </div>
             </div>
             <ds-trigger
+              target="#v2n-dictaphone"
+              action="discardCaptured"
               type="button"
               mods="sm,stl-2"
               disabled={busy}
-              onClick={() => void this.handleDiscardCaptured()}
             >
               <ds-icon type="trash"></ds-icon>
               <span>{isExisting ? 'Fermer' : 'Supprimer'}</span>
@@ -643,9 +708,10 @@ export class V2nDictaphone {
               </ds-alert>
               <div class="v2n-actions-row">
                 <ds-trigger
+                  target="#v2n-app"
+                  action='navigate:["settings"]'
                   type="button"
                   mods="sm,stl-2"
-                  onClick={() => setActiveView('settings')}
                 >
                   <ds-icon type="cog"></ds-icon>
                   <span>Configurer FreeLLMAPI / Sources externes</span>
@@ -655,13 +721,16 @@ export class V2nDictaphone {
           )}
 
           <div class="v2n-wizard-choices">
-            <button
-              type="button"
-              class={{ 'v2n-choice-card': true, 'v2n-choice-card--active': cap.mode === 'raw' }}
-              disabled={busy}
-              onClick={() => {
-                this.captured = { ...cap, mode: 'raw', error: null };
+            <ds-trigger
+              target="#v2n-dictaphone"
+              action="selectRawMode"
+              type="control"
+              class={{
+                'v2n-choice-card': true,
+                'v2n-choice-card--active': cap.mode === 'raw',
+                'is-active': cap.mode === 'raw',
               }}
+              disabled={busy}
             >
               <div class="v2n-choice-card__head">
                 <strong>1. Juste stocker l'enregistrement</strong>
@@ -670,16 +739,18 @@ export class V2nDictaphone {
               <span class="v2n-muted">
                 Range l'audio et une note Markdown dans un thème (sans IA).
               </span>
-            </button>
+            </ds-trigger>
 
-            <button
-              type="button"
+            <ds-trigger
+              target="#v2n-dictaphone"
+              action="cleanWithAi"
+              type="control"
               class={{
                 'v2n-choice-card': true,
                 'v2n-choice-card--active': cap.mode === 'ai_cleaned',
+                'is-active': cap.mode === 'ai_cleaned',
               }}
               disabled={busy}
-              onClick={() => void this.handleCleanWithAi()}
             >
               <div class="v2n-choice-card__head">
                 <strong>2. Transcrire &amp; nettoyer avec l'IA</strong>
@@ -690,13 +761,14 @@ export class V2nDictaphone {
               <span class="v2n-muted">
                 Whisper + nettoyage Markdown + suggestion automatique du thème.
               </span>
-            </button>
+            </ds-trigger>
 
-            <button
-              type="button"
+            <ds-trigger
+              target="#v2n-dictaphone"
+              action="autoOrganize"
+              type="control"
               class="v2n-choice-card"
               disabled={busy}
-              onClick={() => void this.handleAutoOrganize()}
             >
               <div class="v2n-choice-card__head">
                 <strong>3. Classement auto (Agent IA)</strong>
@@ -704,7 +776,7 @@ export class V2nDictaphone {
               <span class="v2n-muted">
                 Propose des ajouts dans tes notes existantes (onglet Propositions IA).
               </span>
-            </button>
+            </ds-trigger>
           </div>
 
           {cap.processingAi && (
@@ -818,11 +890,15 @@ export class V2nDictaphone {
               )}
 
               <div class="v2n-actions-row">
-                <ds-trigger type="button" mods="sm,stl-1" disabled={busy}>
-                  <button type="submit" disabled={busy}>
-                    <ds-icon type="ok"></ds-icon>
-                    <span>{cap.saving ? 'Enregistrement…' : 'Enregistrer dans le thème'}</span>
-                  </button>
+                <ds-trigger
+                  target="#v2n-dictaphone"
+                  action="storeCaptured"
+                  type="button"
+                  mods="sm,stl-1"
+                  disabled={busy}
+                >
+                  <ds-icon type="ok"></ds-icon>
+                  <span>{cap.saving ? 'Enregistrement…' : 'Enregistrer dans le thème'}</span>
                 </ds-trigger>
               </div>
             </form>
@@ -849,21 +925,21 @@ export class V2nDictaphone {
 
         <ds-block section class="v2n-card" label="Dictaphone">
           <div class="v2n-dictaphone-hero">
-            <button
-              type="button"
+            <ds-trigger
+              target="#v2n-dictaphone"
+              action="toggleRecord"
+              type="control"
               class={{
                 'v2n-record-btn': true,
                 'v2n-record-btn--recording': this.isRecording,
+                'is-recording': this.isRecording,
               }}
               aria-pressed={String(this.isRecording)}
-              aria-label={
-                this.isRecording ? "Arrêter l'enregistrement" : 'Démarrer le dictaphone'
-              }
+              label={this.isRecording ? "Arrêter l'enregistrement" : 'Démarrer le dictaphone'}
               disabled={this.analyzing}
-              onClick={() => void this.handleToggleRecord()}
             >
               <ds-icon type={this.isRecording ? 'stop' : 'play'}></ds-icon>
-            </button>
+            </ds-trigger>
 
             <div>
               <strong>
@@ -894,9 +970,10 @@ export class V2nDictaphone {
                   ></div>
                 </div>
                 <ds-trigger
+                  target="#v2n-dictaphone"
+                  action="toggleRecord"
                   type="button"
                   mods="sm,stl-1,danger"
-                  onClick={() => void this.handleToggleRecord()}
                 >
                   <ds-icon type="stop"></ds-icon>
                   <span>Arrêter l'enregistrement</span>
@@ -938,10 +1015,7 @@ export class V2nDictaphone {
               class="v2n-inline-form"
               onSubmit={(ev) => {
                 ev.preventDefault();
-                const t = this.utteranceInput.trim();
-                if (!t) return;
-                this.utteranceInput = '';
-                void this.handleFeedUtterance(t);
+                void this.submitUtterance();
               }}
             >
               <ds-field label="Texte ou commande vocale">
@@ -955,23 +1029,29 @@ export class V2nDictaphone {
                   }}
                 />
               </ds-field>
-              <ds-trigger type="button" mods="sm,stl-1" disabled={this.analyzing}>
-                <button type="submit" disabled={this.analyzing}>
-                  <ds-icon type="plus"></ds-icon>
-                  <span>Ajouter</span>
-                </button>
+              <ds-trigger
+                target="#v2n-dictaphone"
+                action="submitUtterance"
+                type="button"
+                mods="sm,stl-1"
+                disabled={this.analyzing}
+              >
+                <ds-icon type="plus"></ds-icon>
+                <span>Ajouter</span>
               </ds-trigger>
             </form>
 
             <div class="v2n-chip-row" aria-label="Commandes rapides">
               {quickCommands.map((cmd) => (
-                <button
-                  type="button"
+                <ds-trigger
+                  key={cmd}
+                  target="#v2n-dictaphone"
+                  action={`feedUtterance:${JSON.stringify([cmd])}`}
+                  type="control"
                   class="v2n-chip"
-                  onClick={() => void this.handleFeedUtterance(cmd)}
                 >
                   {cmd}
-                </button>
+                </ds-trigger>
               ))}
             </div>
 
@@ -990,18 +1070,11 @@ export class V2nDictaphone {
                 ))}
                 <div class="v2n-actions-row">
                   <ds-trigger
+                    target="#v2n-dictaphone"
+                    action="openTextWizard"
                     type="button"
                     mods="sm,stl-1"
                     disabled={this.analyzing}
-                    onClick={() =>
-                      void this.openWizard({
-                        audioFilePath: null,
-                        audioPreviewUrl: null,
-                        mimeType: null,
-                        durationMs: 0,
-                        sizeBytes: 0,
-                      })
-                    }
                   >
                     <ds-icon type="ok"></ds-icon>
                     <span>Traiter cette saisie…</span>
@@ -1023,10 +1096,11 @@ export class V2nDictaphone {
               </ds-alert>
               <div class="v2n-actions-row">
                 <ds-trigger
+                  target="#v2n-dictaphone"
+                  action="processInbox"
                   type="button"
                   mods="sm,stl-1"
                   disabled={this.analyzing}
-                  onClick={() => void this.handleProcessInbox()}
                 >
                   <ds-icon type="arrows-cw"></ds-icon>
                   <span>Analyser les brouillons _inbox</span>

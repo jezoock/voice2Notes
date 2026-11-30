@@ -9,7 +9,7 @@
       (function () {
         try {
           var saved = localStorage.getItem('v2n-theme');
-          if (saved === 'light' || saved === 'dark') {
+          if (saved === 'light' || saved === 'dark' || saved === 'neumorphism') {
             document.documentElement.setAttribute('data-theme', saved);
             var link = document.getElementById('v2n-theme-css');
             if (link) link.setAttribute('href', '/css/' + saved + '.css');
@@ -21,13 +21,16 @@
     <script type="module" src="/build/voice2notes.esm.js"></script>
   </head>
   <body>
-    <v2n-app>
-      <!-- Barre supérieure dot-stash déclarée en HTML -->
+    <!-- Composant principal centralisant les actions globales de l'application -->
+    <v2n-app id="v2n-app">
+      <!-- Barre supérieure dot-stash 100% déclarative via ds-trigger -->
       <header class="v2n-topbar">
         <ds-title-bar>
           <div slot="before" class="v2n-topbar__left">
             <ds-trigger
               id="v2n-menu-btn"
+              target="#v2n-app"
+              action="toggleSidebar"
               type="button"
               mods="sm,stl-3"
               class="v2n-mobile-only"
@@ -37,6 +40,8 @@
             </ds-trigger>
             <ds-trigger
               id="v2n-rail-toggle"
+              target="#v2n-app"
+              action="toggleRail"
               type="button"
               mods="sm,stl-3"
               class="v2n-desktop-only"
@@ -49,20 +54,59 @@
           <ds-title block><strong class="v2n-brand">voice2Notes</strong></ds-title>
 
           <div slot="after" class="v2n-topbar__actions">
-            <ds-trigger id="v2n-theme-toggle" type="button" mods="sm,stl-3">
+            <ds-trigger
+              id="v2n-theme-toggle"
+              target="#v2n-app"
+              action="cycleTheme"
+              type="button"
+              mods="sm,stl-3"
+              label="Changer de thème"
+            >
               <ds-icon type="star"></ds-icon>
-              <span id="v2n-theme-label" class="v2n-desktop-only">Clair</span>
+              <span id="v2n-theme-label" class="v2n-desktop-only">Sombre</span>
             </ds-trigger>
 
-            <ds-trigger id="v2n-quick-sync" type="button" mods="sm,stl-3">
+            <ds-trigger
+              id="v2n-quick-sync"
+              target="#v2n-app"
+              action="syncNow"
+              type="button"
+              mods="sm,stl-3"
+              label="Synchroniser le dépôt Git"
+            >
               <ds-icon type="arrows-cw"></ds-icon>
               <span id="v2n-quick-sync-label" class="v2n-desktop-only">Sync</span>
             </ds-trigger>
 
-            <ds-badge id="v2n-conflicts-badge" type="warning" hidden></ds-badge>
-            <ds-badge id="v2n-proposals-badge" type="info" hidden></ds-badge>
+            <ds-trigger
+              id="v2n-conflicts-trigger"
+              target="#v2n-app"
+              action='navigate:["explorer"]'
+              type="control"
+              label="Voir les conflits Git"
+              hidden
+            >
+              <ds-badge id="v2n-conflicts-badge" type="warning"></ds-badge>
+            </ds-trigger>
 
-            <ds-trigger id="v2n-llm-status-btn" type="control" label="Voir la configuration IA">
+            <ds-trigger
+              id="v2n-proposals-trigger"
+              target="#v2n-app"
+              action='navigate:["proposals"]'
+              type="control"
+              label="Voir les propositions IA"
+              hidden
+            >
+              <ds-badge id="v2n-proposals-badge" type="info"></ds-badge>
+            </ds-trigger>
+
+            <ds-trigger
+              id="v2n-llm-status-btn"
+              target="#v2n-app"
+              action='navigate:["settings"]'
+              type="control"
+              label="Voir la configuration IA"
+            >
               <ds-badge id="v2n-llm-badge" type="neutral">IA : Vérification…</ds-badge>
             </ds-trigger>
           </div>
@@ -81,11 +125,11 @@
         </aside>
 
         <main class="v2n-main">
-          <v2n-dictaphone data-view-panel="dictaphone"></v2n-dictaphone>
-          <v2n-proposals data-view-panel="proposals" hidden></v2n-proposals>
-          <v2n-explorer data-view-panel="explorer" hidden></v2n-explorer>
-          <v2n-assistant data-view-panel="assistant" hidden></v2n-assistant>
-          <v2n-settings data-view-panel="settings" hidden></v2n-settings>
+          <v2n-dictaphone id="v2n-dictaphone" data-view-panel="dictaphone"></v2n-dictaphone>
+          <v2n-proposals id="v2n-proposals" data-view-panel="proposals" hidden></v2n-proposals>
+          <v2n-explorer id="v2n-explorer" data-view-panel="explorer" hidden></v2n-explorer>
+          <v2n-assistant id="v2n-assistant" data-view-panel="assistant" hidden></v2n-assistant>
+          <v2n-settings id="v2n-settings" data-view-panel="settings" hidden></v2n-settings>
         </main>
       </div>
 
@@ -99,8 +143,24 @@
         <ds-title slot="title" block id="v2n-confirm-title">Confirmation</ds-title>
         <p id="v2n-confirm-message" class="v2n-muted"></p>
         <div class="v2n-actions-row v2n-confirm-actions">
-          <ds-trigger id="v2n-confirm-cancel" type="button" mods="sm,stl-2">Annuler</ds-trigger>
-          <ds-trigger id="v2n-confirm-ok" type="button" mods="sm,stl-1">Confirmer</ds-trigger>
+          <ds-trigger
+            id="v2n-confirm-cancel"
+            target="#v2n-app"
+            action="confirmCancel"
+            type="button"
+            mods="sm,stl-2"
+          >
+            Annuler
+          </ds-trigger>
+          <ds-trigger
+            id="v2n-confirm-ok"
+            target="#v2n-app"
+            action="confirmOk"
+            type="button"
+            mods="sm,stl-1"
+          >
+            Confirmer
+          </ds-trigger>
         </div>
       </ds-modal>
     </v2n-app>

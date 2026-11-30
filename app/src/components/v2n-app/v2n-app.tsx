@@ -1,18 +1,32 @@
-import { Component, Element } from '@stencil/core';
+import { Component, Element, Method } from '@stencil/core';
 import { listen } from '@tauri-apps/api/event';
-import { isTauriRuntime } from '../../services/tauri-bridge';
+import { isTauriRuntime, openExternalUrl } from '../../services/tauri-bridge';
 import {
   badgeForAvailability,
   bootstrapStore,
+  cycleTheme,
+  getThemeLabel,
+  openNoteInExplorer,
+  refreshConfigAndUsage,
+  refreshLlmUsage,
+  refreshProposals,
   resolveConfirmModal,
   setActiveView,
+  setTheme,
+  showToast,
   subscribeStore,
   toggleRail,
-  toggleTheme,
   triggerSyncNow,
   type SharedAppState,
+  type ThemeId,
+  type ViewId,
 } from '../../state/app-store';
 
+/**
+ * Composant racine centralisant toutes les actions transverses de voice2Notes.
+ * Tous les `<ds-trigger target="#v2n-app" action="...">` du layout (ou d'un thème
+ * alternatif) invoquent ces méthodes publiques `@Method()` sans couplage JS.
+ */
 @Component({
   tag: 'v2n-app',
   shadow: false,
@@ -22,9 +36,12 @@ export class V2nApp {
 
   private unsubscribe?: () => void;
   private boundKeydown = (ev: KeyboardEvent) => this.handleKeydown(ev);
+  private boundModalClose = () => resolveConfirmModal(false);
 
   componentDidLoad(): void {
-    this.wireShellControls();
+    this.el
+      .querySelector('#v2n-confirm-modal')
+      ?.addEventListener('modalClose', this.boundModalClose);
     this.unsubscribe = subscribeStore((s) => this.syncShell(s));
     window.addEventListener('keydown', this.boundKeydown);
     void bootstrapStore();
@@ -33,50 +50,105 @@ export class V2nApp {
 
   disconnectedCallback(): void {
     this.unsubscribe?.();
+    this.el
+      .querySelector('#v2n-confirm-modal')
+      ?.removeEventListener('modalClose', this.boundModalClose);
     window.removeEventListener('keydown', this.boundKeydown);
   }
 
-  private wireShellControls(): void {
-    const sidebar = this.el.querySelector<HTMLDsSidebarElement>('#v2n-sidebar');
-    this.el.querySelector('#v2n-menu-btn')?.addEventListener('click', () => {
-      void sidebar?.toggle();
-    });
+  // ==========================================================================
+  // Actions centralisées invocables par <ds-trigger target="#v2n-app" action="...">
+  // ==========================================================================
 
-    this.el.querySelector('#v2n-rail-toggle')?.addEventListener('click', () => {
-      toggleRail();
-    });
-
-    this.el.querySelector('#v2n-theme-toggle')?.addEventListener('click', () => {
-      toggleTheme();
-    });
-
-    this.el.querySelector('#v2n-quick-sync')?.addEventListener('click', () => {
-      void triggerSyncNow();
-    });
-
-    this.el.querySelector('#v2n-llm-status-btn')?.addEventListener('click', () => {
-      setActiveView('settings');
-    });
-
-    this.el.querySelector('#v2n-confirm-cancel')?.addEventListener('click', () => {
-      resolveConfirmModal(false);
-    });
-
-    this.el.querySelector('#v2n-confirm-ok')?.addEventListener('click', () => {
-      resolveConfirmModal(true);
-    });
-
-    this.el.querySelector('#v2n-confirm-modal')?.addEventListener('modalClose', () => {
-      resolveConfirmModal(false);
-    });
+  @Method()
+  async navigate(view: ViewId): Promise<void> {
+    setActiveView(view);
   }
+
+  @Method()
+  async toggleSidebar(): Promise<void> {
+    const sidebar = this.el.querySelector<HTMLDsSidebarElement>('#v2n-sidebar');
+    await sidebar?.toggle();
+  }
+
+  @Method()
+  async toggleRail(): Promise<void> {
+    toggleRail();
+  }
+
+  @Method()
+  async setTheme(theme: ThemeId): Promise<void> {
+    setTheme(theme);
+    showToast(`Thème activé : ${getThemeLabel(theme)}`);
+  }
+
+  @Method()
+  async cycleTheme(): Promise<void> {
+    cycleTheme();
+    const current = document.documentElement.getAttribute('data-theme') as ThemeId | null;
+    if (current) showToast(`Thème : ${getThemeLabel(current)}`);
+  }
+
+  @Method()
+  async syncNow(): Promise<void> {
+    await triggerSyncNow();
+  }
+
+  @Method()
+  async openNote(relPath: string): Promise<void> {
+    openNoteInExplorer(relPath);
+  }
+
+  @Method()
+  async openExternal(url: string): Promise<void> {
+    try {
+      await openExternalUrl(url);
+    } catch (err) {
+      showToast(`Impossible d'ouvrir le lien : ${String(err)}`, 'error');
+    }
+  }
+
+  @Method()
+  async confirmOk(): Promise<void> {
+    resolveConfirmModal(true);
+  }
+
+  @Method()
+  async confirmCancel(): Promise<void> {
+    resolveConfirmModal(false);
+  }
+
+  @Method()
+  async reloadConfig(): Promise<void> {
+    await refreshConfigAndUsage();
+  }
+
+  @Method()
+  async refreshProposals(): Promise<void> {
+    await refreshProposals();
+  }
+
+  @Method()
+  async refreshUsage(): Promise<void> {
+    await refreshLlmUsage();
+    showToast('Consommation actualisée');
+  }
+
+  @Method()
+  async toggleRecord(): Promise<void> {
+    setActiveView('dictaphone');
+    window.dispatchEvent(new CustomEvent('v2n:toggle-record'));
+  }
+
+  // ==========================================================================
+  // Raccourcis système & synchronisation de la coquille HTML déclarative
+  // ==========================================================================
 
   private async wireTauriEvents(): Promise<void> {
     if (!isTauriRuntime()) return;
     try {
       await listen('voice2notes://toggle-dictation', () => {
-        setActiveView('dictaphone');
-        window.dispatchEvent(new CustomEvent('v2n:toggle-record'));
+        void this.toggleRecord();
       });
       await listen<string>('voice2notes://utterance', (event) => {
         if (event.payload) {
@@ -112,7 +184,7 @@ export class V2nApp {
     });
 
     const themeLabel = this.el.querySelector<HTMLElement>('#v2n-theme-label');
-    if (themeLabel) themeLabel.textContent = s.theme === 'dark' ? 'Clair' : 'Sombre';
+    if (themeLabel) themeLabel.textContent = getThemeLabel(s.theme);
 
     const syncTrigger = this.el.querySelector<HTMLDsTriggerElement>('#v2n-quick-sync');
     if (syncTrigger) syncTrigger.disabled = s.syncing;
@@ -126,22 +198,20 @@ export class V2nApp {
       llmBadge.textContent = badge.text;
     }
 
+    const conflictsTrigger = this.el.querySelector<HTMLElement>('#v2n-conflicts-trigger');
     const conflictsBadge = this.el.querySelector<HTMLDsBadgeElement>('#v2n-conflicts-badge');
-    if (conflictsBadge) {
-      conflictsBadge.hidden = s.conflicts.length === 0;
-      if (s.conflicts.length > 0) {
-        conflictsBadge.count = s.conflicts.length;
-        conflictsBadge.label = `${s.conflicts.length} conflit(s)`;
-      }
+    if (conflictsTrigger) conflictsTrigger.hidden = s.conflicts.length === 0;
+    if (conflictsBadge && s.conflicts.length > 0) {
+      conflictsBadge.count = s.conflicts.length;
+      conflictsBadge.label = `${s.conflicts.length} conflit(s)`;
     }
 
+    const proposalsTrigger = this.el.querySelector<HTMLElement>('#v2n-proposals-trigger');
     const proposalsBadge = this.el.querySelector<HTMLDsBadgeElement>('#v2n-proposals-badge');
-    if (proposalsBadge) {
-      proposalsBadge.hidden = s.proposals.length === 0;
-      if (s.proposals.length > 0) {
-        proposalsBadge.count = s.proposals.length;
-        proposalsBadge.label = `${s.proposals.length} proposition(s)`;
-      }
+    if (proposalsTrigger) proposalsTrigger.hidden = s.proposals.length === 0;
+    if (proposalsBadge && s.proposals.length > 0) {
+      proposalsBadge.count = s.proposals.length;
+      proposalsBadge.label = `${s.proposals.length} proposition(s)`;
     }
   }
 }

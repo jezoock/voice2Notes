@@ -1,4 +1,4 @@
-import { Component, State, h } from '@stencil/core';
+import { Component, Method, State, h } from '@stencil/core';
 import { base64ToObjectUrl } from '../../services/audio-recorder';
 import {
   openVaultInExplorer,
@@ -278,8 +278,8 @@ export class V2nExplorer {
     }
   }
 
-  private async handleSaveNote(ev: Event): Promise<void> {
-    ev.preventDefault();
+  private async handleSaveNote(ev?: Event): Promise<void> {
+    ev?.preventDefault();
     if (!this.openNote) return;
     const relPath = this.openNote.relative_path;
     const now = new Date().toISOString();
@@ -385,6 +385,249 @@ export class V2nExplorer {
     ta.focus();
   }
 
+  // ==========================================================================
+  // Actions invocables via <ds-trigger target="#v2n-explorer" action="...">
+  // ==========================================================================
+
+  @Method()
+  async navigateDir(dir: string | null): Promise<void> {
+    await this.loadDir(dir);
+  }
+
+  @Method()
+  async openVaultOs(): Promise<void> {
+    try {
+      await openVaultInExplorer();
+    } catch (err) {
+      showToast(`Impossible d'ouvrir le dossier : ${String(err)}`, 'error');
+    }
+  }
+
+  @Method()
+  async runSearch(): Promise<void> {
+    const q = this.searchText.trim();
+    if (!q) {
+      this.searchHits = null;
+      return;
+    }
+    try {
+      this.searchHits = await vaultSearch({ text: q, theme: null, tag: null, limit: 30 });
+    } catch (err) {
+      showToast(`Erreur recherche : ${String(err)}`, 'error');
+    }
+  }
+
+  @Method()
+  async clearSearch(): Promise<void> {
+    this.searchText = '';
+    this.searchHits = null;
+  }
+
+  @Method()
+  async openCreateForm(kind: 'dir' | 'note'): Promise<void> {
+    this.creatingKind = kind;
+    this.movingEntry = null;
+    if (kind === 'dir') {
+      this.newDirName = '';
+    } else {
+      this.newNoteTitle = '';
+      this.newNoteFilename = '';
+      this.filenameManuallyEdited = false;
+    }
+  }
+
+  @Method()
+  async cancelCreate(): Promise<void> {
+    this.creatingKind = null;
+  }
+
+  @Method()
+  async createDir(): Promise<void> {
+    const name = this.newDirName.trim();
+    if (!name) return;
+    const rel = this.currentDir ? `${this.currentDir}/${name}` : name;
+    try {
+      await vaultCreateDir(rel);
+      await refreshThemes();
+      await this.loadDir(this.currentDir);
+      showToast(`Dossier « ${name} » créé`, 'success');
+    } catch (err) {
+      showToast(`Erreur création dossier : ${String(err)}`, 'error');
+    }
+  }
+
+  @Method()
+  async createNote(): Promise<void> {
+    const title = this.newNoteTitle.trim();
+    if (!title) return;
+    let filename = this.newNoteFilename.trim() || `${slugifyFilename(title)}.md`;
+    if (!filename.toLowerCase().endsWith('.md')) filename += '.md';
+    const rel = this.currentDir ? `${this.currentDir}/${filename}` : filename;
+    const theme = this.currentDir?.split('/')[0] ?? null;
+    try {
+      await vaultCreateNote(rel, title, theme, [], `# ${title}\n\n`);
+      await this.loadDir(this.currentDir);
+      await this.handleOpenNote(rel);
+      showToast(`Note « ${title} » créée`, 'success');
+    } catch (err) {
+      showToast(`Erreur création note : ${String(err)}`, 'error');
+    }
+  }
+
+  @Method()
+  async openEntry(relPath: string): Promise<void> {
+    const entry = this.entries.find((e) => e.relative_path === relPath);
+    if (entry?.kind === 'directory') {
+      await this.loadDir(entry.relative_path);
+    } else if (isAudioPath(relPath)) {
+      await this.loadAudioInto(relPath, 'open');
+    } else {
+      await this.handleOpenNote(relPath);
+    }
+  }
+
+  @Method()
+  async openNoteByPath(relPath: string): Promise<void> {
+    await this.handleOpenNote(relPath);
+  }
+
+  @Method()
+  async transcribeAudio(relPath: string): Promise<void> {
+    await this.handleTranscribeAudio(relPath);
+  }
+
+  @Method()
+  async startMove(relPath: string): Promise<void> {
+    const entry = this.entries.find((e) => e.relative_path === relPath);
+    if (!entry) return;
+    this.movingEntry = entry;
+    this.moveTargetPath = entry.relative_path;
+    this.creatingKind = null;
+  }
+
+  @Method()
+  async cancelMove(): Promise<void> {
+    this.movingEntry = null;
+  }
+
+  @Method()
+  async submitMove(): Promise<void> {
+    const toRel = this.moveTargetPath.trim();
+    if (!this.movingEntry || !toRel || toRel === this.movingEntry.relative_path) return;
+    try {
+      await vaultRenameOrMove(this.movingEntry.relative_path, toRel);
+      await refreshThemes();
+      await this.loadDir(this.currentDir);
+      showToast(`Déplacé vers ${toRel}`, 'success');
+    } catch (err) {
+      showToast(`Erreur déplacement : ${String(err)}`, 'error');
+    }
+  }
+
+  @Method()
+  async deleteEntryByPath(relPath: string): Promise<void> {
+    const entry = this.entries.find((e) => e.relative_path === relPath) ?? {
+      relative_path: relPath,
+      name: relPath.split('/').pop() ?? relPath,
+      kind: 'other_file' as const,
+    };
+    await this.handleDeleteEntry(entry);
+  }
+
+  @Method()
+  async closeNote(): Promise<void> {
+    this.openNote = null;
+    this.selectedDiff = null;
+    this.clearLinkedAudio();
+    await this.loadDir(this.currentDir);
+  }
+
+  @Method()
+  async closeAudio(): Promise<void> {
+    this.clearOpenAudio();
+    await this.loadDir(this.currentDir);
+  }
+
+  @Method()
+  async setEditorTab(tab: EditorTab): Promise<void> {
+    this.editorTab = tab;
+  }
+
+  @Method()
+  async insertMarkdown(kind: string): Promise<void> {
+    const snippets: Record<string, string> = {
+      h2: '\n## Section\n',
+      list: '\n- ',
+      task: '\n- [ ] ',
+      bold: '**texte**',
+      code: '`code`',
+    };
+    const snip = snippets[kind];
+    if (snip) this.insertMarkdownSnippet(snip);
+  }
+
+  @Method()
+  async saveNote(): Promise<void> {
+    await this.handleSaveNote();
+  }
+
+  @Method()
+  async showCommitDiff(oid: string): Promise<void> {
+    try {
+      const patch = await vaultCommitDiff(oid);
+      this.selectedDiff = { oid, patch };
+    } catch (err) {
+      showToast(`Erreur diff : ${String(err)}`, 'error');
+    }
+  }
+
+  @Method()
+  async restoreCommit(oid: string): Promise<void> {
+    await this.handleRestoreCommit(oid);
+  }
+
+  @Method()
+  async openConflict(conflictCopyPath: string): Promise<void> {
+    const c = this.conflicts.find((x) => x.conflict_copy_path === conflictCopyPath);
+    if (!c) return;
+    this.activeConflict = c;
+    this.aiMergedDraft = null;
+  }
+
+  @Method()
+  async closeConflict(): Promise<void> {
+    this.activeConflict = null;
+    this.aiMergedDraft = null;
+  }
+
+  @Method()
+  async resolveActiveConflict(strategy: 'keep_local' | 'keep_remote' | 'merged'): Promise<void> {
+    if (!this.activeConflict) return;
+    const path = this.activeConflict.conflict_copy_path;
+    if (strategy === 'merged') {
+      await this.handleResolveConflict(path, {
+        strategy: 'replace_with_merged',
+        merged_markdown: this.aiMergedDraft ?? '',
+      });
+    } else {
+      await this.handleResolveConflict(path, { strategy });
+    }
+  }
+
+  @Method()
+  async aiMergeActiveConflict(): Promise<void> {
+    if (!this.activeConflict || this.mergingConflict) return;
+    this.mergingConflict = true;
+    try {
+      this.aiMergedDraft = await syncAiMergeConflict(this.activeConflict.conflict_copy_path);
+      showToast('Fusion IA prête à vérifier', 'success');
+    } catch (err) {
+      showToast(`Erreur fusion IA : ${String(err)}`, 'error');
+    } finally {
+      this.mergingConflict = false;
+    }
+  }
+
   private renderAudioBanner(audio: OpenVaultAudio) {
     return (
       <div class="v2n-audio-banner">
@@ -397,9 +640,10 @@ export class V2nExplorer {
             </div>
           </div>
           <ds-trigger
+            target="#v2n-explorer"
+            action={`transcribeAudio:${JSON.stringify([audio.relativePath])}`}
             type="button"
             mods="sm,stl-1"
-            onClick={() => void this.handleTranscribeAudio(audio.relativePath)}
           >
             <ds-icon type="arrows-cw"></ds-icon>
             <span>Retranscrire avec l'IA</span>
@@ -426,12 +670,10 @@ export class V2nExplorer {
         <div class="v2n-stack">
           <div class="v2n-editor-topbar">
             <ds-trigger
+              target="#v2n-explorer"
+              action="closeConflict"
               type="button"
               mods="sm,stl-2"
-              onClick={() => {
-                this.activeConflict = null;
-                this.aiMergedDraft = null;
-              }}
             >
               <ds-icon type="left"></ds-icon>
               <span>Retour</span>
@@ -458,41 +700,27 @@ export class V2nExplorer {
 
           <div class="v2n-actions-row">
             <ds-trigger
+              target="#v2n-explorer"
+              action='resolveActiveConflict:["keep_local"]'
               type="button"
               mods="sm,stl-2"
-              onClick={() =>
-                void this.handleResolveConflict(conflict.conflict_copy_path, {
-                  strategy: 'keep_local',
-                })
-              }
             >
               <span>Garder local</span>
             </ds-trigger>
             <ds-trigger
+              target="#v2n-explorer"
+              action='resolveActiveConflict:["keep_remote"]'
               type="button"
               mods="sm,stl-2"
-              onClick={() =>
-                void this.handleResolveConflict(conflict.conflict_copy_path, {
-                  strategy: 'keep_remote',
-                })
-              }
             >
               <span>Garder distant</span>
             </ds-trigger>
             <ds-trigger
+              target="#v2n-explorer"
+              action="aiMergeActiveConflict"
               type="button"
               mods="sm,stl-1"
               disabled={this.mergingConflict}
-              onClick={() => {
-                this.mergingConflict = true;
-                void syncAiMergeConflict(conflict.conflict_copy_path)
-                  .then((merged) => {
-                    this.aiMergedDraft = merged;
-                    showToast('Fusion IA prête à vérifier', 'success');
-                  })
-                  .catch((err) => showToast(`Erreur fusion IA : ${String(err)}`, 'error'))
-                  .finally(() => (this.mergingConflict = false));
-              }}
             >
               <ds-icon type="arrows-cw"></ds-icon>
               <span>{this.mergingConflict ? 'Fusion IA…' : 'Fusionner avec l’IA'}</span>
@@ -504,10 +732,7 @@ export class V2nExplorer {
               class="v2n-stack"
               onSubmit={(ev) => {
                 ev.preventDefault();
-                void this.handleResolveConflict(conflict.conflict_copy_path, {
-                  strategy: 'replace_with_merged',
-                  merged_markdown: this.aiMergedDraft ?? '',
-                });
+                void this.resolveActiveConflict('merged');
               }}
             >
               <ds-field label="Proposition de fusion (éditable)">
@@ -520,11 +745,14 @@ export class V2nExplorer {
                 ></textarea>
               </ds-field>
               <div class="v2n-actions-row">
-                <ds-trigger type="button" mods="sm,stl-1">
-                  <button type="submit">
-                    <ds-icon type="ok"></ds-icon>
-                    <span>Appliquer la fusion &amp; committer</span>
-                  </button>
+                <ds-trigger
+                  target="#v2n-explorer"
+                  action='resolveActiveConflict:["merged"]'
+                  type="button"
+                  mods="sm,stl-1"
+                >
+                  <ds-icon type="ok"></ds-icon>
+                  <span>Appliquer la fusion &amp; committer</span>
                 </ds-trigger>
               </div>
             </form>
@@ -540,14 +768,7 @@ export class V2nExplorer {
       <ds-block section class="v2n-card" label="Lecteur audio">
         <div class="v2n-stack">
           <div class="v2n-editor-topbar">
-            <ds-trigger
-              type="button"
-              mods="sm,stl-2"
-              onClick={() => {
-                this.clearOpenAudio();
-                void this.loadDir(this.currentDir);
-              }}
-            >
+            <ds-trigger target="#v2n-explorer" action="closeAudio" type="button" mods="sm,stl-2">
               <ds-icon type="left"></ds-icon>
               <span>Retour</span>
             </ds-trigger>
@@ -569,24 +790,20 @@ export class V2nExplorer {
             </div>
             <div class="v2n-actions-row">
               <ds-trigger
+                target="#v2n-explorer"
+                action={`transcribeAudio:${JSON.stringify([audio.relativePath])}`}
                 type="button"
                 mods="sm,stl-1"
                 disabled={audio.loading}
-                onClick={() => void this.handleTranscribeAudio(audio.relativePath)}
               >
                 <ds-icon type="arrows-cw"></ds-icon>
                 <span>Transcrire &amp; nettoyer avec l'IA</span>
               </ds-trigger>
               <ds-trigger
+                target="#v2n-explorer"
+                action={`deleteEntryByPath:${JSON.stringify([audio.relativePath])}`}
                 type="button"
                 mods="sm,stl-1,danger"
-                onClick={() =>
-                  void this.handleDeleteEntry({
-                    relative_path: audio.relativePath,
-                    name: filename,
-                    kind: 'other_file',
-                  })
-                }
               >
                 <ds-icon type="trash"></ds-icon>
                 <span>Supprimer</span>
@@ -616,16 +833,7 @@ export class V2nExplorer {
       <ds-block section class="v2n-card" label="Éditeur de note">
         <div class="v2n-stack">
           <div class="v2n-editor-topbar">
-            <ds-trigger
-              type="button"
-              mods="sm,stl-2"
-              onClick={() => {
-                this.openNote = null;
-                this.selectedDiff = null;
-                this.clearLinkedAudio();
-                void this.loadDir(this.currentDir);
-              }}
-            >
+            <ds-trigger target="#v2n-explorer" action="closeNote" type="button" mods="sm,stl-2">
               <ds-icon type="left"></ds-icon>
               <span>Retour</span>
             </ds-trigger>
@@ -644,10 +852,12 @@ export class V2nExplorer {
               ] as Array<[EditorTab, string, string, boolean]>
             ).map(([tab, icon, label, desktopOnly]) => (
               <ds-trigger
+                key={tab}
+                target="#v2n-explorer"
+                action={`setEditorTab:${JSON.stringify([tab])}`}
                 type="button"
                 mods={this.editorTab === tab ? 'sm,stl-1' : 'sm,stl-3'}
                 class={desktopOnly ? 'v2n-desktop-only' : undefined}
-                onClick={() => (this.editorTab = tab)}
               >
                 <ds-icon type={icon}></ds-icon>
                 <span>{label}</span>
@@ -691,20 +901,22 @@ export class V2nExplorer {
               <div class="v2n-md-toolbar">
                 {(
                   [
-                    ['H2', '\n## Section\n'],
-                    ['Liste', '\n- '],
-                    ['Tâche', '\n- [ ] '],
-                    ['Gras', '**texte**'],
-                    ['Code', '`code`'],
+                    ['H2', 'h2'],
+                    ['Liste', 'list'],
+                    ['Tâche', 'task'],
+                    ['Gras', 'bold'],
+                    ['Code', 'code'],
                   ] as Array<[string, string]>
-                ).map(([lbl, snip]) => (
-                  <button
-                    type="button"
+                ).map(([lbl, kind]) => (
+                  <ds-trigger
+                    key={kind}
+                    target="#v2n-explorer"
+                    action={`insertMarkdown:${JSON.stringify([kind])}`}
+                    type="control"
                     class="v2n-chip"
-                    onClick={() => this.insertMarkdownSnippet(snip)}
                   >
                     {lbl}
-                  </button>
+                  </ds-trigger>
                 ))}
                 <span class="v2n-muted v2n-desktop-only">Ctrl+S pour enregistrer</span>
               </div>
@@ -727,11 +939,9 @@ export class V2nExplorer {
               </div>
 
               <div class="v2n-actions-row">
-                <ds-trigger type="button" mods="sm,stl-1">
-                  <button type="submit">
-                    <ds-icon type="ok"></ds-icon>
-                    <span>Enregistrer &amp; committer</span>
-                  </button>
+                <ds-trigger target="#v2n-explorer" action="saveNote" type="button" mods="sm,stl-1">
+                  <ds-icon type="ok"></ds-icon>
+                  <span>Enregistrer &amp; committer</span>
                 </ds-trigger>
               </div>
             </form>
@@ -755,20 +965,18 @@ export class V2nExplorer {
                     </div>
                     <div class="v2n-actions-row">
                       <ds-trigger
+                        target="#v2n-explorer"
+                        action={`showCommitDiff:${JSON.stringify([c.oid])}`}
                         type="button"
                         mods="xs,stl-2"
-                        onClick={() => {
-                          void vaultCommitDiff(c.oid)
-                            .then((patch) => (this.selectedDiff = { oid: c.oid, patch }))
-                            .catch((err) => showToast(`Erreur diff : ${String(err)}`, 'error'));
-                        }}
                       >
                         <span>Diff</span>
                       </ds-trigger>
                       <ds-trigger
+                        target="#v2n-explorer"
+                        action={`restoreCommit:${JSON.stringify([c.oid])}`}
                         type="button"
                         mods="xs,stl-3"
-                        onClick={() => void this.handleRestoreCommit(c.oid)}
                       >
                         <span>Restaurer</span>
                       </ds-trigger>
@@ -814,12 +1022,10 @@ export class V2nExplorer {
                     <div class="v2n-muted">Copie distante : {c.conflict_copy_path}</div>
                   </div>
                   <ds-trigger
+                    target="#v2n-explorer"
+                    action={`openConflict:${JSON.stringify([c.conflict_copy_path])}`}
                     type="button"
                     mods="sm,stl-1"
-                    onClick={() => {
-                      this.activeConflict = c;
-                      this.aiMergedDraft = null;
-                    }}
                   >
                     <span>Résoudre</span>
                   </ds-trigger>
@@ -835,15 +1041,13 @@ export class V2nExplorer {
               <ds-breadcrumb label="Chemin dans le dépôt">
                 <ol>
                   <li>
-                    <a
-                      href="#explorer"
-                      onClick={(ev) => {
-                        ev.preventDefault();
-                        void this.loadDir(null);
-                      }}
+                    <ds-trigger
+                      target="#v2n-explorer"
+                      action="navigateDir:[null]"
+                      type="link"
                     >
                       vault
-                    </a>
+                    </ds-trigger>
                   </li>
                   {segments.map((seg, idx) => {
                     const path = segments.slice(0, idx + 1).join('/');
@@ -853,15 +1057,13 @@ export class V2nExplorer {
                         {isLast ? (
                           <span aria-current="page">{seg}</span>
                         ) : (
-                          <a
-                            href="#explorer"
-                            onClick={(ev) => {
-                              ev.preventDefault();
-                              void this.loadDir(path);
-                            }}
+                          <ds-trigger
+                            target="#v2n-explorer"
+                            action={`navigateDir:${JSON.stringify([path])}`}
+                            type="link"
                           >
                             {seg}
-                          </a>
+                          </ds-trigger>
                         )}
                       </li>
                     );
@@ -871,13 +1073,10 @@ export class V2nExplorer {
 
               {desktop && (
                 <ds-trigger
+                  target="#v2n-explorer"
+                  action="openVaultOs"
                   type="button"
                   mods="sm,stl-2"
-                  onClick={() =>
-                    void openVaultInExplorer().catch((err) =>
-                      showToast(`Impossible d'ouvrir le dossier : ${String(err)}`, 'error'),
-                    )
-                  }
                 >
                   <ds-icon type="folder-open"></ds-icon>
                   <span>Ouvrir dans l'Explorateur</span>
@@ -889,14 +1088,7 @@ export class V2nExplorer {
               class="v2n-inline-form"
               onSubmit={(ev) => {
                 ev.preventDefault();
-                const q = this.searchText.trim();
-                if (!q) {
-                  this.searchHits = null;
-                  return;
-                }
-                void vaultSearch({ text: q, theme: null, tag: null, limit: 30 })
-                  .then((hits) => (this.searchHits = hits))
-                  .catch((err) => showToast(`Erreur recherche : ${String(err)}`, 'error'));
+                void this.runSearch();
               }}
             >
               <ds-field label="Rechercher dans le dépôt (Ctrl+K)">
@@ -908,37 +1100,32 @@ export class V2nExplorer {
                   onInput={(ev) => (this.searchText = (ev.target as HTMLInputElement).value)}
                 />
               </ds-field>
-              <ds-trigger type="button" mods="sm,stl-2">
-                <button type="submit">
-                  <ds-icon type="search"></ds-icon>
-                  <span>Chercher</span>
-                </button>
+              <ds-trigger
+                target="#v2n-explorer"
+                action="runSearch"
+                type="button"
+                mods="sm,stl-2"
+              >
+                <ds-icon type="search"></ds-icon>
+                <span>Chercher</span>
               </ds-trigger>
             </form>
 
             <div class="v2n-actions-row">
               <ds-trigger
+                target="#v2n-explorer"
+                action='openCreateForm:["dir"]'
                 type="button"
                 mods="sm,stl-2"
-                onClick={() => {
-                  this.creatingKind = 'dir';
-                  this.newDirName = '';
-                  this.movingEntry = null;
-                }}
               >
                 <ds-icon type="folder"></ds-icon>
                 <span>Nouveau dossier / thème</span>
               </ds-trigger>
               <ds-trigger
+                target="#v2n-explorer"
+                action='openCreateForm:["note"]'
                 type="button"
                 mods="sm,stl-1"
-                onClick={() => {
-                  this.creatingKind = 'note';
-                  this.newNoteTitle = '';
-                  this.newNoteFilename = '';
-                  this.filenameManuallyEdited = false;
-                  this.movingEntry = null;
-                }}
               >
                 <ds-icon type="plus"></ds-icon>
                 <span>Nouvelle note</span>
@@ -950,16 +1137,7 @@ export class V2nExplorer {
                 class="v2n-subform"
                 onSubmit={(ev) => {
                   ev.preventDefault();
-                  const name = this.newDirName.trim();
-                  if (!name) return;
-                  const rel = this.currentDir ? `${this.currentDir}/${name}` : name;
-                  void vaultCreateDir(rel)
-                    .then(async () => {
-                      await refreshThemes();
-                      await this.loadDir(this.currentDir);
-                      showToast(`Dossier « ${name} » créé`, 'success');
-                    })
-                    .catch((err) => showToast(`Erreur création dossier : ${String(err)}`, 'error'));
+                  void this.createDir();
                 }}
               >
                 <ds-field label="Nom du dossier / thème">
@@ -972,13 +1150,19 @@ export class V2nExplorer {
                   />
                 </ds-field>
                 <div class="v2n-actions-row">
-                  <ds-trigger type="button" mods="sm,stl-1">
-                    <button type="submit">Créer</button>
+                  <ds-trigger
+                    target="#v2n-explorer"
+                    action="createDir"
+                    type="button"
+                    mods="sm,stl-1"
+                  >
+                    <span>Créer</span>
                   </ds-trigger>
                   <ds-trigger
+                    target="#v2n-explorer"
+                    action="cancelCreate"
                     type="button"
                     mods="sm,stl-2"
-                    onClick={() => (this.creatingKind = null)}
                   >
                     <span>Annuler</span>
                   </ds-trigger>
@@ -991,19 +1175,7 @@ export class V2nExplorer {
                 class="v2n-subform"
                 onSubmit={(ev) => {
                   ev.preventDefault();
-                  const title = this.newNoteTitle.trim();
-                  let filename = this.newNoteFilename.trim() || `${slugifyFilename(title)}.md`;
-                  if (!filename.toLowerCase().endsWith('.md')) filename += '.md';
-                  if (!title) return;
-                  const rel = this.currentDir ? `${this.currentDir}/${filename}` : filename;
-                  const theme = this.currentDir?.split('/')[0] ?? null;
-                  void vaultCreateNote(rel, title, theme, [], `# ${title}\n\n`)
-                    .then(async () => {
-                      await this.loadDir(this.currentDir);
-                      await this.handleOpenNote(rel);
-                      showToast(`Note « ${title} » créée`, 'success');
-                    })
-                    .catch((err) => showToast(`Erreur création note : ${String(err)}`, 'error'));
+                  void this.createNote();
                 }}
               >
                 <div class="v2n-grid-2">
@@ -1037,13 +1209,19 @@ export class V2nExplorer {
                   </ds-field>
                 </div>
                 <div class="v2n-actions-row">
-                  <ds-trigger type="button" mods="sm,stl-1">
-                    <button type="submit">Créer</button>
+                  <ds-trigger
+                    target="#v2n-explorer"
+                    action="createNote"
+                    type="button"
+                    mods="sm,stl-1"
+                  >
+                    <span>Créer</span>
                   </ds-trigger>
                   <ds-trigger
+                    target="#v2n-explorer"
+                    action="cancelCreate"
                     type="button"
                     mods="sm,stl-2"
-                    onClick={() => (this.creatingKind = null)}
                   >
                     <span>Annuler</span>
                   </ds-trigger>
@@ -1056,17 +1234,7 @@ export class V2nExplorer {
                 class="v2n-subform"
                 onSubmit={(ev) => {
                   ev.preventDefault();
-                  const toRel = this.moveTargetPath.trim();
-                  if (!this.movingEntry || !toRel || toRel === this.movingEntry.relative_path) {
-                    return;
-                  }
-                  void vaultRenameOrMove(this.movingEntry.relative_path, toRel)
-                    .then(async () => {
-                      await refreshThemes();
-                      await this.loadDir(this.currentDir);
-                      showToast(`Déplacé vers ${toRel}`, 'success');
-                    })
-                    .catch((err) => showToast(`Erreur déplacement : ${String(err)}`, 'error'));
+                  void this.submitMove();
                 }}
               >
                 <ds-field label={`Nouveau chemin relatif pour « ${this.movingEntry.name} »`}>
@@ -1078,13 +1246,19 @@ export class V2nExplorer {
                   />
                 </ds-field>
                 <div class="v2n-actions-row">
-                  <ds-trigger type="button" mods="sm,stl-1">
-                    <button type="submit">Déplacer / Renommer</button>
+                  <ds-trigger
+                    target="#v2n-explorer"
+                    action="submitMove"
+                    type="button"
+                    mods="sm,stl-1"
+                  >
+                    <span>Déplacer / Renommer</span>
                   </ds-trigger>
                   <ds-trigger
+                    target="#v2n-explorer"
+                    action="cancelMove"
                     type="button"
                     mods="sm,stl-2"
-                    onClick={() => (this.movingEntry = null)}
                   >
                     <span>Annuler</span>
                   </ds-trigger>
@@ -1100,26 +1274,25 @@ export class V2nExplorer {
               <div class="v2n-stack">
                 <div class="v2n-list-header">
                   <strong>Résultats ({this.searchHits.length})</strong>
-                  <button
-                    type="button"
+                  <ds-trigger
+                    target="#v2n-explorer"
+                    action="clearSearch"
+                    type="control"
                     class="v2n-chip"
-                    onClick={() => {
-                      this.searchText = '';
-                      this.searchHits = null;
-                    }}
                   >
                     Effacer la recherche
-                  </button>
+                  </ds-trigger>
                 </div>
                 {this.searchHits.length === 0 ? (
                   <p class="v2n-muted">Aucune note trouvée.</p>
                 ) : (
                   this.searchHits.map((hit) => (
                     <div class="v2n-entry-row" key={hit.relative_path}>
-                      <button
-                        type="button"
+                      <ds-trigger
+                        target="#v2n-explorer"
+                        action={`openNoteByPath:${JSON.stringify([hit.relative_path])}`}
+                        type="control"
                         class="v2n-entry-main"
-                        onClick={() => void this.handleOpenNote(hit.relative_path)}
                       >
                         <ds-icon type="doc"></ds-icon>
                         <div>
@@ -1128,7 +1301,7 @@ export class V2nExplorer {
                             {hit.relative_path} · {hit.snippet}
                           </div>
                         </div>
-                      </button>
+                      </ds-trigger>
                     </div>
                   ))
                 )}
@@ -1141,47 +1314,43 @@ export class V2nExplorer {
                 const icon = entry.kind === 'directory' ? 'folder' : audio ? 'play' : 'doc';
                 return (
                   <div class="v2n-entry-row" key={entry.relative_path}>
-                    <button
-                      type="button"
+                    <ds-trigger
+                      target="#v2n-explorer"
+                      action={`openEntry:${JSON.stringify([entry.relative_path])}`}
+                      type="control"
                       class="v2n-entry-main"
-                      onClick={() => {
-                        if (entry.kind === 'directory') void this.loadDir(entry.relative_path);
-                        else if (audio) void this.loadAudioInto(entry.relative_path, 'open');
-                        else void this.handleOpenNote(entry.relative_path);
-                      }}
                     >
                       <ds-icon type={icon}></ds-icon>
                       <span>{entry.name}</span>
                       {audio && <ds-badge type="info">Audio</ds-badge>}
-                    </button>
+                    </ds-trigger>
                     <div class="v2n-entry-actions">
                       {audio && (
                         <ds-trigger
+                          target="#v2n-explorer"
+                          action={`transcribeAudio:${JSON.stringify([entry.relative_path])}`}
                           type="button"
                           mods="xs,stl-2"
                           label={`Transcrire ${entry.name}`}
-                          onClick={() => void this.handleTranscribeAudio(entry.relative_path)}
                         >
                           <ds-icon type="arrows-cw"></ds-icon>
                         </ds-trigger>
                       )}
                       <ds-trigger
+                        target="#v2n-explorer"
+                        action={`startMove:${JSON.stringify([entry.relative_path])}`}
                         type="button"
                         mods="xs,stl-3"
                         label={`Déplacer ${entry.name}`}
-                        onClick={() => {
-                          this.movingEntry = entry;
-                          this.moveTargetPath = entry.relative_path;
-                          this.creatingKind = null;
-                        }}
                       >
                         <ds-icon type="pencil"></ds-icon>
                       </ds-trigger>
                       <ds-trigger
+                        target="#v2n-explorer"
+                        action={`deleteEntryByPath:${JSON.stringify([entry.relative_path])}`}
                         type="button"
                         mods="xs,stl-1,danger"
                         label={`Supprimer ${entry.name}`}
-                        onClick={() => void this.handleDeleteEntry(entry)}
                       >
                         <ds-icon type="trash"></ds-icon>
                       </ds-trigger>
