@@ -176,7 +176,7 @@ pub fn feed_dictation_utterance(
 pub async fn finish_and_organize_session(
     state: State<'_, AppState>,
 ) -> Result<FinishSessionResponse, String> {
-    finish_and_organize_with_audio(state, None, false).await
+    finish_and_organize_with_audio(state, None, false, None).await
 }
 
 #[tauri::command]
@@ -184,17 +184,26 @@ pub async fn finish_and_organize_with_audio(
     state: State<'_, AppState>,
     audio_file_path: Option<String>,
     use_high_accuracy_stt: bool,
+    override_text: Option<String>,
 ) -> Result<FinishSessionResponse, String> {
-    let mut session = {
-        let mut guard = state.active_session.lock().expect("session mutex");
-        guard
-            .take()
-            .ok_or_else(|| "aucune session de dictée active".to_string())?
-    };
-
     let cfg = state.current_config();
     let vault = state.open_vault()?;
     let router = state.build_router()?;
+    let captures_dir = state.captures_dir();
+
+    let mut session = {
+        let mut guard = state.active_session.lock().expect("session mutex");
+        guard.take()
+    }
+    .unwrap_or_else(|| DictationSession::new(cfg.voice.clone()));
+
+    if let Some(text) = override_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        session.apply_high_accuracy_transcript(text);
+    }
 
     if let Some(audio_path) = audio_file_path.as_deref() {
         if use_high_accuracy_stt {
@@ -211,8 +220,15 @@ pub async fn finish_and_organize_with_audio(
                 }
             }
         }
-        // Libère immédiatement le fichier audio temporaire pour minimiser l'espace occupé.
-        let _ = std::fs::remove_file(audio_path);
+        // Libère le fichier audio temporaire (jamais un fichier déjà stocké dans le vault).
+        let p = std::path::Path::new(audio_path);
+        if is_deletable_temp_audio(p, &captures_dir, Some(vault.root())) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    if session.segments.is_empty() {
+        return Err("aucun contenu à classer dans cette capture".to_string());
     }
 
     let agent = NoteOrganizerAgent::new(&router, cfg.agent);
@@ -719,14 +735,44 @@ pub fn save_temp_audio_capture(
     })
 }
 
+fn is_deletable_temp_audio(
+    path: &std::path::Path,
+    captures_dir: &std::path::Path,
+    vault_root: Option<&std::path::Path>,
+) -> bool {
+    if let Some(root) = vault_root {
+        if path.starts_with(root) {
+            return false;
+        }
+    }
+    if path.starts_with(captures_dir) {
+        return true;
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    let is_temp_prefix = lower.starts_with("v2n_")
+        || lower.starts_with("voice2notes_")
+        || lower.starts_with("capture-");
+    let is_audio_ext = [
+        ".m4a", ".webm", ".ogg", ".wav", ".mp3", ".aac", ".opus", ".flac",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext));
+    is_temp_prefix && is_audio_ext
+}
+
 #[tauri::command]
 pub fn discard_temp_audio_capture(
     state: State<'_, AppState>,
     audio_file_path: Option<String>,
 ) -> Result<(), String> {
+    let vault_root = state.open_vault().ok().map(|v| v.root().to_path_buf());
+    let captures_dir = state.captures_dir();
     if let Some(path) = audio_file_path {
         let p = std::path::Path::new(&path);
-        if p.starts_with(state.captures_dir()) {
+        if is_deletable_temp_audio(p, &captures_dir, vault_root.as_deref()) {
             let _ = std::fs::remove_file(p);
         }
     }
@@ -874,6 +920,8 @@ pub struct StoreCaptureRequest {
     pub audio_file_path: Option<String>,
     #[serde(default = "default_true")]
     pub keep_audio_file: bool,
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -902,8 +950,18 @@ pub fn store_captured_recording(
         created_theme = true;
     }
 
+    let note_source = match request.source.as_deref() {
+        Some("manual") | Some("text") => NoteSource::Manual,
+        Some("imported") | Some("document") => NoteSource::Imported,
+        _ => NoteSource::Voice,
+    };
+
     let clean_title = if request.title.trim().is_empty() {
-        "Note vocale".to_string()
+        match note_source {
+            NoteSource::Manual => "Note texte".to_string(),
+            NoteSource::Imported => "Document importé".to_string(),
+            NoteSource::Voice => "Note vocale".to_string(),
+        }
     } else {
         request.title.trim().to_string()
     };
@@ -922,7 +980,7 @@ pub fn store_captured_recording(
     {
         let src_path = std::path::Path::new(src_audio);
         let is_inside_vault = src_path.starts_with(vault.root());
-        let is_temp_capture = src_path.starts_with(&captures_dir);
+        let is_temp_capture = is_deletable_temp_audio(src_path, &captures_dir, Some(vault.root()));
 
         if is_inside_vault {
             if let Ok(rel) = src_path.strip_prefix(vault.root()) {
@@ -967,12 +1025,14 @@ pub fn store_captured_recording(
         }
     }
 
-    let mut fm = NoteFrontmatter::new(
-        clean_title.clone(),
-        Some(clean_theme.clone()),
-        NoteSource::Voice,
-    );
+    let mut fm = NoteFrontmatter::new(clean_title.clone(), Some(clean_theme.clone()), note_source);
     fm.tags = request.tags;
+
+    let commit_prefix = match note_source {
+        NoteSource::Manual => "note",
+        NoteSource::Imported => "import",
+        NoteSource::Voice => "voice",
+    };
 
     vault
         .create_note(
@@ -980,7 +1040,7 @@ pub fn store_captured_recording(
             Some(&fm),
             &body,
             Some(&format!(
-                "voice: stocke « {clean_title} » dans {clean_theme}"
+                "{commit_prefix}: stocke « {clean_title} » dans {clean_theme}"
             )),
         )
         .map_err(|e| e.to_string())?;

@@ -1,5 +1,6 @@
 mod commands;
 mod docker_freellmapi;
+mod document_import;
 mod state;
 
 use state::AppState;
@@ -205,6 +206,8 @@ pub fn run() {
             docker_freellmapi::docker_freellmapi_control,
             docker_freellmapi::docker_freellmapi_logs,
             docker_freellmapi::open_external_url,
+            document_import::fetch_document_from_url,
+            document_import::parse_uploaded_document,
         ])
         .run(tauri::generate_context!())
         .expect("erreur lors du lancement de l'application voice2Notes");

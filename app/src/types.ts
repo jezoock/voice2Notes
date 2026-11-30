@@ -449,6 +449,7 @@ export interface StoreCaptureRequest {
   tags: string[];
   audio_file_path: string | null;
   keep_audio_file: boolean;
+  source?: 'voice' | 'manual' | 'imported';
 }
 
 export interface StoredCaptureReport {
@@ -456,6 +457,16 @@ export interface StoredCaptureReport {
   theme: string;
   created_theme: boolean;
   saved_audio_path: string | null;
+}
+
+export interface ImportedDocument {
+  title: string;
+  source_label: string;
+  detected_kind: string;
+  raw_content: string;
+  cleaned_content: string;
+  removed_chrome_blocks: number;
+  summary: string;
 }
 
 export interface VaultAudioData {
