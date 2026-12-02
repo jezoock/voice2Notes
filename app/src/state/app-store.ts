@@ -87,6 +87,8 @@ export interface SharedAppState {
   existingThemes: string[];
   nativeVoiceSupported: boolean;
   syncing: boolean;
+  syncStatus: 'idle' | 'ok' | 'warning' | 'error';
+  syncStatusMessage: string;
   pendingNoteToOpen: string | null;
   pendingAudioToTranscribe: PendingAudioTranscription | null;
   lastVaultRefreshToken: number;
@@ -117,6 +119,8 @@ const state: SharedAppState = {
   existingThemes: [],
   nativeVoiceSupported: false,
   syncing: false,
+  syncStatus: 'idle',
+  syncStatusMessage: 'Aucune synchronisation effectuée',
   pendingNoteToOpen: null,
   pendingAudioToTranscribe: null,
   lastVaultRefreshToken: 0,
@@ -357,19 +361,37 @@ export async function refreshLlmUsage(): Promise<void> {
 
 export async function triggerSyncNow(): Promise<void> {
   if (state.syncing) return;
+  const ok = await confirmAction({
+    title: 'Synchroniser toutes les sources ?',
+    message:
+      'Le stockage local sera synchronisé avec toutes les sources de stockage activées.',
+    confirmLabel: 'Synchroniser',
+  });
+  if (!ok) return;
   state.syncing = true;
   notify();
   try {
-    await syncNow();
+    const report = await syncNow();
     state.conflicts = await syncListConflicts();
     notifyVaultMutated();
+    const warnings = report.warnings ?? [];
+    if (warnings.length > 0 || state.conflicts.length > 0) {
+      state.syncStatus = 'warning';
+      state.syncStatusMessage = [
+        ...warnings,
+        ...(state.conflicts.length > 0 ? [`${state.conflicts.length} conflit(s)`] : []),
+      ].join(' · ');
+    } else {
+      state.syncStatus = 'ok';
+      state.syncStatusMessage = `Dernière synchro : ${new Date().toLocaleTimeString('fr-FR')}`;
+    }
     showToast(
-      state.conflicts.length > 0
-        ? `Synchro terminée avec ${state.conflicts.length} conflit(s)`
-        : 'Synchronisation Git & backups terminée',
-      state.conflicts.length > 0 ? 'warning' : 'success',
+      state.syncStatus === 'ok' ? 'Synchronisation terminée' : `Synchro : ${state.syncStatusMessage}`,
+      state.syncStatus === 'ok' ? 'success' : 'warning',
     );
   } catch (err) {
+    state.syncStatus = 'error';
+    state.syncStatusMessage = String(err);
     showToast(`Erreur synchro : ${String(err)}`, 'error');
   } finally {
     state.syncing = false;

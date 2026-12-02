@@ -653,7 +653,7 @@ export class V2nExplorer {
         {audio.loading ? (
           <p class="v2n-muted">Chargement du lecteur audio…</p>
         ) : audio.error ? (
-          <ds-alert type="warning" heading="Audio introuvable">
+          <ds-alert dismissible type="warning" heading="Audio introuvable">
             {audio.error}
           </ds-alert>
         ) : audio.previewUrl ? (
@@ -815,7 +815,7 @@ export class V2nExplorer {
           {audio.loading ? (
             <ds-loader label="Chargement de l’enregistrement audio…" show-label></ds-loader>
           ) : audio.error ? (
-            <ds-alert type="error" heading="Lecture impossible">
+            <ds-alert dismissible type="error" heading="Lecture impossible">
               {audio.error}
             </ds-alert>
           ) : audio.previewUrl ? (
@@ -1010,7 +1010,7 @@ export class V2nExplorer {
         {this.conflicts.length > 0 && (
           <ds-block section class="v2n-card" label="Conflits de synchronisation">
             <div class="v2n-stack">
-              <ds-alert
+              <ds-alert dismissible
                 type="warning"
                 heading={`${this.conflicts.length} conflit(s) de synchronisation à résoudre`}
               >

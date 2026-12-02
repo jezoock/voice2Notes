@@ -55,27 +55,16 @@
 
           <div slot="after" class="v2n-topbar__actions">
             <ds-trigger
-              id="v2n-theme-toggle"
-              target="#v2n-app"
-              action="cycleTheme"
-              type="button"
-              mods="sm,stl-3"
-              label="Changer de thème"
-            >
-              <ds-icon type="star"></ds-icon>
-              <span id="v2n-theme-label" class="v2n-desktop-only">Sombre</span>
-            </ds-trigger>
-
-            <ds-trigger
               id="v2n-quick-sync"
               target="#v2n-app"
               action="syncNow"
               type="button"
               mods="sm,stl-3"
-              label="Synchroniser le dépôt Git"
+              label="Synchroniser les sources"
             >
               <ds-icon type="arrows-cw"></ds-icon>
               <span id="v2n-quick-sync-label" class="v2n-desktop-only">Sync</span>
+              <span id="v2n-sync-status" class="v2n-status-dot" data-state="idle" aria-hidden="true"></span>
             </ds-trigger>
 
             <ds-trigger
@@ -101,13 +90,25 @@
             </ds-trigger>
 
             <ds-trigger
-              id="v2n-llm-status-btn"
+              id="v2n-debug-btn"
+              target="#v2n-debug"
+              action="toggle"
+              type="button"
+              mods="sm,stl-3"
+              label="Fenêtre de debug"
+            >
+              <ds-icon type="info"></ds-icon>
+            </ds-trigger>
+
+            <ds-trigger
+              id="v2n-settings-btn"
               target="#v2n-app"
               action='navigate:["settings"]'
-              type="control"
-              label="Voir la configuration IA"
+              type="button"
+              mods="sm,stl-3"
+              label="Paramètres"
             >
-              <ds-badge id="v2n-llm-badge" type="neutral">IA : Vérification…</ds-badge>
+              <ds-icon type="cog"></ds-icon>
             </ds-trigger>
           </div>
         </ds-title-bar>
@@ -137,6 +138,8 @@
       <v2n-nav compact></v2n-nav>
 
       <!-- Notifications et modale de confirmation dot-stash déclarées en HTML -->
+      <v2n-debug id="v2n-debug"></v2n-debug>
+
       <ds-toaster id="v2n-toaster" position="bottom,right" closing-delay="4200"></ds-toaster>
 
       <ds-modal id="v2n-confirm-modal" overlay label="Confirmation">

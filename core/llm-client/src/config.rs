@@ -18,6 +18,16 @@ pub struct FreeLlmInstanceConfig {
 }
 
 impl FreeLlmInstanceConfig {
+    /// Instance désactivée (aucune source héritée par défaut).
+    pub fn disabled() -> Self {
+        Self {
+            base_url: String::new(),
+            api_key: String::new(),
+            enabled: false,
+            timeout_ms: 4_000,
+        }
+    }
+
     pub fn default_phone_local() -> Self {
         Self {
             base_url: "http://127.0.0.1:3001/v1".to_string(),
@@ -27,8 +37,42 @@ impl FreeLlmInstanceConfig {
         }
     }
 
+    /// Normalise l'URL de base OpenAI-compatible :
+    /// - supprime espaces et slash final,
+    /// - retire un éventuel suffixe collé par erreur (`/chat/completions`, `/models`…),
+    /// - ajoute `/v1` automatiquement si l'utilisateur a saisi uniquement l'origine
+    ///   (ex. `http://127.0.0.1:3001` → `http://127.0.0.1:3001/v1`).
     pub fn normalized_base_url(&self) -> String {
-        self.base_url.trim().trim_end_matches('/').to_string()
+        let mut url = self.base_url.trim().trim_end_matches('/').to_string();
+        for suffix in [
+            "/chat/completions",
+            "/audio/transcriptions",
+            "/audio/speech",
+            "/embeddings",
+            "/models",
+        ] {
+            if let Some(stripped) = url.strip_suffix(suffix) {
+                url = stripped.trim_end_matches('/').to_string();
+                break;
+            }
+        }
+        if let Some(scheme_pos) = url.find("://") {
+            let after_scheme = &url[scheme_pos + 3..];
+            if !after_scheme.is_empty() && !after_scheme.contains('/') {
+                url.push_str("/v1");
+            }
+        }
+        url
+    }
+
+    /// Normalise la clé API (trim + suppression d'un éventuel préfixe `Bearer ` collé).
+    pub fn normalized_api_key(&self) -> &str {
+        let trimmed = self.api_key.trim();
+        if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+            trimmed[7..].trim()
+        } else {
+            trimmed
+        }
     }
 }
 
@@ -89,7 +133,9 @@ impl ExternalLlmSource {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FailoverRouterConfig {
+    #[serde(default = "FreeLlmInstanceConfig::disabled")]
     pub primary_local: FreeLlmInstanceConfig,
+    #[serde(default)]
     pub backup_server: Option<FreeLlmInstanceConfig>,
     #[serde(default)]
     pub external_sources: Vec<ExternalLlmSource>,
@@ -102,7 +148,7 @@ pub struct FailoverRouterConfig {
 impl Default for FailoverRouterConfig {
     fn default() -> Self {
         Self {
-            primary_local: FreeLlmInstanceConfig::default_phone_local(),
+            primary_local: FreeLlmInstanceConfig::disabled(),
             backup_server: None,
             external_sources: Vec::new(),
             competency: CompetencyPolicy::default(),
@@ -136,4 +182,25 @@ pub struct NamedInstanceDiagnostic {
     pub name: String,
     pub base_url: String,
     pub diagnostic: InstanceDiagnostic,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_origin_urls_and_strips_endpoint_suffixes() {
+        let mut cfg = FreeLlmInstanceConfig::disabled();
+        cfg.base_url = "http://127.0.0.1:3001/".to_string();
+        assert_eq!(cfg.normalized_base_url(), "http://127.0.0.1:3001/v1");
+
+        cfg.base_url = "http://localhost:3001/v1/chat/completions".to_string();
+        assert_eq!(cfg.normalized_base_url(), "http://localhost:3001/v1");
+
+        cfg.base_url = "https://openrouter.ai/api/v1/".to_string();
+        assert_eq!(cfg.normalized_base_url(), "https://openrouter.ai/api/v1");
+
+        cfg.api_key = "  Bearer freellmapi-abc123  ".to_string();
+        assert_eq!(cfg.normalized_api_key(), "freellmapi-abc123");
+    }
 }

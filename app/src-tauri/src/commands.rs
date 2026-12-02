@@ -72,7 +72,17 @@ pub async fn get_app_status(state: State<'_, AppState>) -> Result<AppStatus, Str
         .len();
 
     let llm_status = match state.build_router() {
-        Ok(router) => router.current_availability().await,
+        Ok(router) => {
+            let probe = router.probe_external_sources().await;
+            if probe
+                .iter()
+                .any(|e| e.diagnostic.reachable && e.diagnostic.error.is_none())
+            {
+                RouterAvailability::BackupServerActive
+            } else {
+                router.current_availability().await
+            }
+        }
         Err(_) => RouterAvailability::OfflineOrExhausted,
     };
 
@@ -112,10 +122,16 @@ pub async fn probe_llm_instances(state: State<'_, AppState>) -> Result<LlmProbeR
         None => None,
     };
     let externals = router.probe_external_sources().await;
-    let any_external_ready = externals.iter().any(|e| e.diagnostic.competent_ready);
-    let availability = if primary.competent_ready {
+    let any_external_ready = externals
+        .iter()
+        .any(|e| e.diagnostic.reachable && e.diagnostic.error.is_none());
+    let availability = if primary.reachable && primary.error.is_none() {
         RouterAvailability::PrimaryLocalReady
-    } else if backup.as_ref().is_some_and(|b| b.competent_ready) || any_external_ready {
+    } else if backup
+        .as_ref()
+        .is_some_and(|b| b.reachable && b.error.is_none())
+        || any_external_ready
+    {
         RouterAvailability::BackupServerActive
     } else {
         RouterAvailability::OfflineOrExhausted
@@ -481,6 +497,73 @@ pub async fn sync_now(
         .map_err(|e| e.to_string())
 }
 
+/// Synchronise une seule source (`"git"` ou id d'un backup) : importe ses changements
+/// dans le vault local et y pousse les changements locaux.
+#[tauri::command]
+pub async fn sync_source(
+    state: State<'_, AppState>,
+    source_id: String,
+) -> Result<voice2notes_sync_engine::SyncReport, String> {
+    let cfg = state.current_config();
+    let vault = state.open_vault()?;
+    voice2notes_sync_engine::sync_single_source(
+        vault.root(),
+        &cfg.sync,
+        &cfg.git_author,
+        &source_id,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Aligne toutes les sources sur la source de vérité configurée.
+#[tauri::command]
+pub async fn sync_to_source_of_truth(
+    state: State<'_, AppState>,
+) -> Result<voice2notes_sync_engine::MultiSyncReport, String> {
+    let cfg = state.current_config();
+    let vault = state.open_vault()?;
+    voice2notes_sync_engine::sync_to_source_of_truth(vault.root(), &cfg.sync, &cfg.git_author)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Télécharge uniquement le contenu d'une source (`"git"` ou id d'un backup) dans le vault local.
+#[tauri::command]
+pub async fn sync_download_source(
+    state: State<'_, AppState>,
+    source_id: String,
+) -> Result<voice2notes_sync_engine::SyncReport, String> {
+    let cfg = state.current_config();
+    let vault = state.open_vault()?;
+    voice2notes_sync_engine::download_single_source(
+        vault.root(),
+        &cfg.sync,
+        &cfg.git_author,
+        &source_id,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Teste la connexion d'une source de stockage optionnelle (Git, FTP, Drive, Obsidian).
+#[tauri::command]
+pub async fn test_storage_source(
+    state: State<'_, AppState>,
+    source_id: String,
+) -> Result<(), String> {
+    let cfg = state.current_config();
+    let vault = state.open_vault()?;
+    voice2notes_sync_engine::test_single_source(
+        vault.root(),
+        &cfg.sync,
+        &cfg.git_author,
+        &source_id,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn sync_list_conflicts(
     state: State<'_, AppState>,
@@ -640,7 +723,7 @@ pub async fn assistant_ask(
                     .map(|h| format!("• {} ({}) : {}", h.title, h.relative_path, h.snippet))
                     .collect();
                 format!(
-                    "Mode hors-ligne (FreeLLMAPI non joignable) — {} note(s) locale(s) trouvée(s) :\n{}",
+                    "Mode hors-ligne (source IA en échec : {err}) — {} note(s) locale(s) trouvée(s) :\n{}",
                     hits.len(),
                     lines.join("\n")
                 )

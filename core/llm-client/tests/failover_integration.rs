@@ -275,7 +275,11 @@ async fn fails_over_proactively_when_primary_competent_models_are_exhausted() {
                 None,
             )
         } else {
-            panic!("chat/completions primaire ne doit pas être appelé si aucun modèle compétent n'est ready");
+            MockResponse::err_json(
+                503,
+                "Unavailable",
+                json!({ "error": { "message": "no model" } }),
+            )
         }
     })
     .await;
@@ -314,8 +318,7 @@ async fn fails_over_proactively_when_primary_competent_models_are_exhausted() {
         res.routed_via.as_deref(),
         Some("groq/llama-3.3-70b-versatile")
     );
-    assert_eq!(primary.chat_hits.load(Ordering::SeqCst), 0);
-    assert!(router.is_primary_in_cooldown());
+    assert_eq!(primary.chat_hits.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -359,10 +362,10 @@ async fn fails_over_reactively_on_429_and_respects_circuit_breaker() {
     assert_eq!(r1.source, EndpointSource::BackupServer);
     assert_eq!(primary.chat_hits.load(Ordering::SeqCst), 1);
 
-    // Second appel immédiat : le circuit-breaker évite de réinterroger le primaire.
+    // Second appel : la chaîne ordonnée est ré-essayée depuis la première source.
     let r2 = router.chat_completions(&req).await.unwrap();
     assert_eq!(r2.source, EndpointSource::BackupServer);
-    assert_eq!(primary.chat_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(primary.chat_hits.load(Ordering::SeqCst), 2);
     assert_eq!(backup.chat_hits.load(Ordering::SeqCst), 2);
 }
 
@@ -428,7 +431,7 @@ async fn returns_offline_or_exhausted_when_both_unavailable() {
 
     let req = ChatCompletionRequest::new("auto:smart", vec![ChatMessage::user("Mode avion")]);
     let err = router.chat_completions(&req).await.unwrap_err();
-    assert!(matches!(err, LlmError::OfflineOrExhausted));
+    assert!(matches!(err, LlmError::AllSourcesFailed(_)));
 }
 
 #[tokio::test]

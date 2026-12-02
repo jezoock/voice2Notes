@@ -57,6 +57,52 @@ impl AppConfig {
     }
 }
 
+/// Convertit les anciens champs `primary_local` / `backup_server` en sources ordonnées
+/// (`external_sources`). Retourne `true` si la configuration a été modifiée.
+fn migrate_legacy_llm_endpoints(config: &mut AppConfig) -> bool {
+    use voice2notes_llm_client::ExternalLlmSource;
+    let mut changed = false;
+    let default_local = voice2notes_llm_client::FreeLlmInstanceConfig::default_phone_local();
+    let mut legacy = Vec::new();
+    {
+        let p = &config.llm.primary_local;
+        if p.enabled {
+            let is_untouched_default =
+                p.base_url == default_local.base_url && p.api_key.trim().is_empty();
+            if !p.base_url.trim().is_empty() && !is_untouched_default {
+                legacy.push(("legacy-primary", "FreeLLMAPI (local)", p.clone()));
+            }
+        }
+    }
+    if let Some(b) = config.llm.backup_server.as_ref() {
+        if b.enabled && !b.base_url.trim().is_empty() {
+            legacy.push(("legacy-backup", "FreeLLMAPI (backup)", b.clone()));
+        }
+    }
+    if config.llm.primary_local.enabled {
+        config.llm.primary_local.enabled = false;
+        changed = true;
+    }
+    if config.llm.backup_server.take().is_some() {
+        changed = true;
+    }
+    for (index, (id, name, inst)) in legacy.into_iter().enumerate() {
+        config.llm.external_sources.insert(
+            index,
+            ExternalLlmSource {
+                id: id.to_string(),
+                name: name.to_string(),
+                base_url: inst.base_url,
+                api_key: inst.api_key,
+                model_override: None,
+                enabled: true,
+                timeout_ms: inst.timeout_ms.max(8_000),
+            },
+        );
+    }
+    changed
+}
+
 pub struct AppState {
     data_dir: PathBuf,
     config_path: PathBuf,
@@ -72,7 +118,7 @@ impl AppState {
             .map_err(|e| format!("impossible de créer app_data_dir : {e}"))?;
         let config_path = data_dir.join(CONFIG_FILENAME);
 
-        let config = if config_path.is_file() {
+        let mut config = if config_path.is_file() {
             let raw = fs::read_to_string(&config_path)
                 .map_err(|e| format!("lecture config impossible : {e}"))?;
             serde_json::from_str::<AppConfig>(&raw)
@@ -85,6 +131,12 @@ impl AppState {
                 .map_err(|e| format!("écriture config impossible : {e}"))?;
             defaults
         };
+
+        if migrate_legacy_llm_endpoints(&mut config) {
+            if let Ok(serialized) = serde_json::to_string_pretty(&config) {
+                let _ = fs::write(&config_path, serialized);
+            }
+        }
 
         // Initialise immédiatement le dépôt Git Markdown s'il n'existe pas encore.
         GitVault::init_or_open(&config.vault_path, config.git_author.clone())

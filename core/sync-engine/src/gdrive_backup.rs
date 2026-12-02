@@ -322,4 +322,109 @@ impl SyncBackend for GoogleDriveBackupBackend {
             synced_at: Utc::now(),
         })
     }
+
+    async fn download_only(&self) -> Result<SyncReport, SyncError> {
+        let local =
+            scan_working_tree(&self.vault_root).map_err(|e| SyncError::Io(e.to_string()))?;
+        let remote_files = self.list_folder_files().await?;
+        let remote: WorkingTreeManifest = match remote_files.get(SYNC_MANIFEST_FILENAME) {
+            Some(id) => self
+                .download_file(id)
+                .await
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default(),
+            None => WorkingTreeManifest::default(),
+        };
+
+        let mut pulled_files = 0usize;
+        for (rel, id) in &remote_files {
+            if rel == SYNC_MANIFEST_FILENAME {
+                continue;
+            }
+            if let Some(re) = remote.files.get(rel) {
+                if local.files.get(rel).is_some_and(|l| l.sha256 == re.sha256) {
+                    continue;
+                }
+            }
+            let bytes = self.download_file(id).await?;
+            let abs = self.vault_root.join(rel);
+            if let Some(parent) = abs.parent() {
+                fs::create_dir_all(parent).map_err(|e| SyncError::Io(e.to_string()))?;
+            }
+            fs::write(&abs, bytes).map_err(|e| SyncError::Io(e.to_string()))?;
+            pulled_files += 1;
+        }
+
+        if pulled_files > 0 {
+            let repo =
+                GitRepo::open(&self.vault_root).map_err(|e| SyncError::Vault(e.to_string()))?;
+            repo.commit_all(
+                "sync(gdrive): téléchargement depuis Google Drive",
+                &self.author,
+            )
+            .map_err(|e| SyncError::Vault(e.to_string()))?;
+        }
+
+        Ok(SyncReport {
+            backend: SyncBackendKind::GoogleDriveBackup,
+            pulled_files,
+            pushed_files: 0,
+            conflicts: Vec::new(),
+            synced_at: Utc::now(),
+        })
+    }
+
+    async fn push_from_local(&self) -> Result<SyncReport, SyncError> {
+        let local =
+            scan_working_tree(&self.vault_root).map_err(|e| SyncError::Io(e.to_string()))?;
+        let remote_files = self.list_folder_files().await?;
+        let remote: WorkingTreeManifest = match remote_files.get(SYNC_MANIFEST_FILENAME) {
+            Some(id) => self
+                .download_file(id)
+                .await
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default(),
+            None => WorkingTreeManifest::default(),
+        };
+
+        let mut pushed_files = 0usize;
+        for (rel, entry) in &local.files {
+            if remote
+                .files
+                .get(rel)
+                .is_some_and(|r| r.sha256 == entry.sha256)
+            {
+                continue;
+            }
+            let bytes = fs::read(self.vault_root.join(rel))
+                .map_err(|e| SyncError::Io(format!("lecture {rel} : {e}")))?;
+            self.upsert_file(remote_files.get(rel).map(String::as_str), rel, &bytes)
+                .await?;
+            pushed_files += 1;
+        }
+
+        let manifest_bytes =
+            serde_json::to_vec_pretty(&local).map_err(|e| SyncError::Io(e.to_string()))?;
+        self.upsert_file(
+            remote_files.get(SYNC_MANIFEST_FILENAME).map(String::as_str),
+            SYNC_MANIFEST_FILENAME,
+            &manifest_bytes,
+        )
+        .await?;
+        let base_manifest_path = self
+            .vault_root
+            .join(".git")
+            .join("voice2notes-gdrive-base.json");
+        let _ = fs::write(&base_manifest_path, &manifest_bytes);
+
+        Ok(SyncReport {
+            backend: SyncBackendKind::GoogleDriveBackup,
+            pulled_files: 0,
+            pushed_files,
+            conflicts: Vec::new(),
+            synced_at: Utc::now(),
+        })
+    }
 }

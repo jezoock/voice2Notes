@@ -2,7 +2,6 @@ import { Component, Element, Method } from '@stencil/core';
 import { listen } from '@tauri-apps/api/event';
 import { isTauriRuntime, openExternalUrl } from '../../services/tauri-bridge';
 import {
-  badgeForAvailability,
   bootstrapStore,
   cycleTheme,
   getThemeLabel,
@@ -183,19 +182,28 @@ export class V2nApp {
       panel.hidden = panel.dataset.viewPanel !== s.activeView;
     });
 
-    const themeLabel = this.el.querySelector<HTMLElement>('#v2n-theme-label');
-    if (themeLabel) themeLabel.textContent = getThemeLabel(s.theme);
-
     const syncTrigger = this.el.querySelector<HTMLDsTriggerElement>('#v2n-quick-sync');
     if (syncTrigger) syncTrigger.disabled = s.syncing;
     const syncLabel = this.el.querySelector<HTMLElement>('#v2n-quick-sync-label');
     if (syncLabel) syncLabel.textContent = s.syncing ? 'Sync…' : 'Sync';
 
-    const badge = badgeForAvailability(s.status?.llm_status ?? null);
-    const llmBadge = this.el.querySelector<HTMLDsBadgeElement>('#v2n-llm-badge');
-    if (llmBadge) {
-      llmBadge.type = badge.type;
-      llmBadge.textContent = badge.text;
+    const dot = this.el.querySelector<HTMLElement>('#v2n-sync-status');
+    if (dot) {
+      const aiOffline =
+        s.status?.llm_status === 'offline_or_exhausted' &&
+        (s.config?.llm.external_sources ?? []).some((x) => x.enabled);
+      let dotState: string = s.syncStatus;
+      let dotTitle = s.syncStatusMessage;
+      if (s.syncing) {
+        dotState = 'syncing';
+        dotTitle = 'Synchronisation en cours…';
+      } else if (aiOffline && dotState !== 'error') {
+        dotState = 'warning';
+        dotTitle = `${dotTitle} · Aucune source IA joignable`;
+      }
+      dot.dataset.state = dotState;
+      dot.title = dotTitle;
+      syncTrigger?.setAttribute('label', `Synchroniser les sources — ${dotTitle}`);
     }
 
     const conflictsTrigger = this.el.querySelector<HTMLElement>('#v2n-conflicts-trigger');

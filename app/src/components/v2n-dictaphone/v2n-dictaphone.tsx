@@ -1278,7 +1278,7 @@ export class V2nDictaphone {
           </div>
 
           {this.lastError && (
-            <ds-alert type="error" heading="Erreur dictaphone">
+            <ds-alert dismissible type="error" heading="Erreur dictaphone">
               {this.lastError}
             </ds-alert>
           )}
@@ -1523,7 +1523,7 @@ export class V2nDictaphone {
                   </ds-badge>
                 </div>
                 {this.lastWorkflowReport.error && (
-                  <ds-alert type="error" heading="Erreur d’exécution">
+                  <ds-alert dismissible type="error" heading="Erreur d’exécution">
                     {this.lastWorkflowReport.error}
                   </ds-alert>
                 )}
@@ -1672,7 +1672,7 @@ export class V2nDictaphone {
           )}
 
           {this.docError && (
-            <ds-alert type="error" heading="Import impossible">
+            <ds-alert dismissible type="error" heading="Import impossible" onAlertDismissed={() => { this.docError = null; }}>
               {this.docError}
             </ds-alert>
           )}
@@ -1791,7 +1791,7 @@ export class V2nDictaphone {
 
           {cap.error && (
             <div class="v2n-stack">
-              <ds-alert type="error" heading="Traitement IA indisponible">
+              <ds-alert dismissible type="error" heading="Traitement IA indisponible">
                 {cap.error}
               </ds-alert>
               <div class="v2n-actions-row">
@@ -2035,7 +2035,7 @@ export class V2nDictaphone {
         {inboxCount > 0 && (
           <ds-block section class="v2n-card" label="Brouillons hors-ligne">
             <div class="v2n-stack">
-              <ds-alert
+              <ds-alert dismissible
                 type="warning"
                 heading={`${inboxCount} note(s) hors-ligne en attente dans _inbox/`}
               >

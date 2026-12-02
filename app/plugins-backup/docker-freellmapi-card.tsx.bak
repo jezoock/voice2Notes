@@ -1,0 +1,290 @@
+// SAUVEGARDE : carte d'installation Docker FreeLLMAPI (ancien onglet « FreeLLMAPI & Docker »).
+// Retirée de l'UI ; sera réintroduite via un plugin. Les handlers (@Method dockerInstall, dockerControl,
+// loadDockerLogs, refreshDocker) et les commandes Tauri `docker_freellmapi_*` restent disponibles.
+// Voir app/src/components/v2n-settings/v2n-settings.tsx et app/src-tauri/src/docker_freellmapi.rs.
+
+  private renderDockerCard() {
+    const st = this.dockerStatus;
+    const busy = this.dockerBusyAction !== null;
+
+    return (
+      <ds-block section class="v2n-card" label="Installation et gestion Docker de FreeLLMAPI">
+        <div class="v2n-stack">
+          <div class="v2n-list-header">
+            <div>
+              <ds-title block>
+                <h2>FreeLLMAPI dans Docker (installation en 1 clic)</h2>
+              </ds-title>
+              <p class="v2n-muted">
+                Déploie l'image officielle <code>ghcr.io/tashfeenahmed/freellmapi:latest</code> dans
+                un conteneur Docker persistant, puis configure automatiquement voice2Notes dessus.
+              </p>
+            </div>
+            <div class="v2n-actions-row">
+              {st && (
+                <ds-badge
+                  type={
+                    st.api_healthy
+                      ? 'success'
+                      : st.container_running
+                        ? 'info'
+                        : st.docker_running
+                          ? 'warning'
+                          : 'error'
+                  }
+                >
+                  {st.api_healthy
+                    ? 'API Docker prête'
+                    : st.container_running
+                      ? 'Conteneur démarré'
+                      : st.docker_running
+                        ? 'Docker prêt'
+                        : st.docker_installed
+                          ? 'Docker arrêté'
+                          : 'Docker absent'}
+                </ds-badge>
+              )}
+              <ds-trigger
+                target="#v2n-settings"
+                action="refreshDocker"
+                type="button"
+                mods="sm,stl-3"
+                disabled={this.dockerLoading || busy}
+              >
+                <ds-icon type="arrows-cw"></ds-icon>
+                <span>{this.dockerLoading ? 'Vérification…' : 'Vérifier'}</span>
+              </ds-trigger>
+            </div>
+          </div>
+
+          {this.dockerLoading && !st ? (
+            <ds-loader label="Détection de Docker Desktop…" show-label></ds-loader>
+          ) : st ? (
+            <div class="v2n-stack">
+              <div class="v2n-docker-status-grid">
+                <div class="v2n-docker-tile">
+                  <span class="v2n-muted">Docker Engine</span>
+                  <strong>
+                    {st.docker_running
+                      ? 'Actif'
+                      : st.docker_installed
+                        ? 'Installé (arrêté)'
+                        : 'Non installé'}
+                  </strong>
+                  <small class="v2n-muted">{st.docker_version ?? 'Docker Desktop requis'}</small>
+                </div>
+                <div class="v2n-docker-tile">
+                  <span class="v2n-muted">Conteneur</span>
+                  <strong>{st.container_exists ? st.container_status : 'Non installé'}</strong>
+                  <small class="v2n-muted">voice2notes-freellmapi</small>
+                </div>
+                <div class="v2n-docker-tile">
+                  <span class="v2n-muted">Santé HTTP (/api/ping)</span>
+                  <strong>{st.api_healthy ? 'En ligne ✓' : 'Hors ligne'}</strong>
+                  <small class="v2n-muted">{st.api_base_url}</small>
+                </div>
+              </div>
+
+              {st.error && (
+                <ds-alert dismissible type="warning" heading="Prérequis Docker">
+                  <div class="v2n-stack">
+                    <span>{st.error}</span>
+                    {!st.docker_installed && (
+                      <div class="v2n-actions-row">
+                        <ds-trigger
+                          target="#v2n-app"
+                          action={`openExternal:${JSON.stringify([DOCKER_DESKTOP_URL])}`}
+                          type="button"
+                          mods="sm,stl-2"
+                        >
+                          <ds-icon type="upload-cloud"></ds-icon>
+                          <span>Télécharger Docker Desktop pour Windows</span>
+                        </ds-trigger>
+                      </div>
+                    )}
+                  </div>
+                </ds-alert>
+              )}
+
+              <div class="v2n-grid-2">
+                <ds-field
+                  label="Port local FreeLLMAPI"
+                  hint="Port exposé sur ce PC (défaut : 3001 → http://127.0.0.1:3001/v1)"
+                >
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    value={this.dockerPort}
+                    disabled={busy}
+                    onInput={(ev) => {
+                      const v = Number((ev.target as HTMLInputElement).value);
+                      if (Number.isFinite(v)) this.dockerPort = v;
+                    }}
+                  />
+                </ds-field>
+                <div class="v2n-stack">
+                  <label class="v2n-checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={this.dockerAutoConfigure}
+                      disabled={busy}
+                      onChange={(ev) =>
+                        (this.dockerAutoConfigure = (ev.target as HTMLInputElement).checked)
+                      }
+                    />
+                    <span>Configurer automatiquement voice2Notes sur ce conteneur</span>
+                  </label>
+                  <label class="v2n-checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={this.dockerExposeLan}
+                      disabled={busy}
+                      onChange={(ev) =>
+                        (this.dockerExposeLan = (ev.target as HTMLInputElement).checked)
+                      }
+                    />
+                    <span>Exposer aussi sur le réseau local (HOST_BIND=0.0.0.0)</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="v2n-actions-row">
+                <ds-trigger
+                  target="#v2n-settings"
+                  action="dockerInstall"
+                  type="button"
+                  mods="sm,stl-1"
+                  disabled={busy || !st.docker_running || !st.compose_available}
+                >
+                  <ds-icon type="play"></ds-icon>
+                  <span>
+                    {this.dockerBusyAction === 'install'
+                      ? 'Téléchargement & démarrage…'
+                      : st.container_exists
+                        ? 'Réinstaller / Appliquer le port'
+                        : 'Installer & Démarrer FreeLLMAPI'}
+                  </span>
+                </ds-trigger>
+
+                {st.container_exists && !st.container_running && (
+                  <ds-trigger
+                    target="#v2n-settings"
+                    action='dockerControl:["start"]'
+                    type="button"
+                    mods="sm,stl-2"
+                    disabled={busy || !st.docker_running}
+                  >
+                    <ds-icon type="play"></ds-icon>
+                    <span>{this.dockerBusyAction === 'start' ? 'Démarrage…' : 'Démarrer'}</span>
+                  </ds-trigger>
+                )}
+
+                {st.container_running && (
+                  <ds-trigger
+                    target="#v2n-settings"
+                    action='dockerControl:["restart"]'
+                    type="button"
+                    mods="sm,stl-2"
+                    disabled={busy || !st.docker_running}
+                  >
+                    <ds-icon type="arrows-cw"></ds-icon>
+                    <span>
+                      {this.dockerBusyAction === 'restart' ? 'Redémarrage…' : 'Redémarrer'}
+                    </span>
+                  </ds-trigger>
+                )}
+
+                {st.container_running && (
+                  <ds-trigger
+                    target="#v2n-settings"
+                    action='dockerControl:["stop"]'
+                    type="button"
+                    mods="sm,stl-3"
+                    disabled={busy || !st.docker_running}
+                  >
+                    <ds-icon type="stop"></ds-icon>
+                    <span>{this.dockerBusyAction === 'stop' ? 'Arrêt…' : 'Arrêter'}</span>
+                  </ds-trigger>
+                )}
+
+                {st.compose_exists && (
+                  <ds-trigger
+                    target="#v2n-settings"
+                    action='dockerControl:["update"]'
+                    type="button"
+                    mods="sm,stl-2"
+                    disabled={busy || !st.docker_running}
+                  >
+                    <ds-icon type="upload-cloud"></ds-icon>
+                    <span>
+                      {this.dockerBusyAction === 'update' ? 'Mise à jour…' : 'Mettre à jour'}
+                    </span>
+                  </ds-trigger>
+                )}
+
+                {(st.api_healthy || st.container_running) && (
+                  <ds-trigger
+                    target="#v2n-app"
+                    action={`openExternal:${JSON.stringify([st.dashboard_url])}`}
+                    type="button"
+                    mods="sm,stl-2"
+                  >
+                    <ds-icon type="eye"></ds-icon>
+                    <span>Ouvrir Dashboard ({st.dashboard_url})</span>
+                  </ds-trigger>
+                )}
+
+                {st.compose_exists && (
+                  <ds-trigger
+                    target="#v2n-settings"
+                    action="loadDockerLogs"
+                    type="button"
+                    mods="sm,stl-3"
+                    disabled={busy}
+                  >
+                    <ds-icon type="doc"></ds-icon>
+                    <span>{this.dockerBusyAction === 'logs' ? 'Lecture…' : 'Voir les logs'}</span>
+                  </ds-trigger>
+                )}
+
+                {st.container_exists && (
+                  <ds-trigger
+                    target="#v2n-settings"
+                    action='dockerControl:["remove",false]'
+                    type="button"
+                    mods="sm,stl-1,danger"
+                    disabled={busy || !st.docker_running}
+                  >
+                    <ds-icon type="trash"></ds-icon>
+                    <span>Supprimer</span>
+                  </ds-trigger>
+                )}
+              </div>
+
+              <p class="v2n-muted">
+                <strong>Prochaine étape après démarrage :</strong> ouvre le Dashboard FreeLLMAPI,
+                ajoute au moins une clé gratuite (Groq, Gemini, OpenRouter…) dans <em>Keys</em>,
+                puis colle ta <strong>clé API unifiée</strong> dans le champ ci-dessous. Dossier
+                Docker Compose : <code>{st.compose_dir}</code>.
+              </p>
+
+              {this.dockerOutput && (
+                <ds-panel type="collapsible" expanded>
+                  <span slot="title">Sortie de la dernière opération Docker</span>
+                  <pre class="v2n-logs-box">{this.dockerOutput}</pre>
+                </ds-panel>
+              )}
+
+              {this.dockerLogs !== null && (
+                <ds-panel type="collapsible" expanded>
+                  <span slot="title">Logs du conteneur voice2notes-freellmapi</span>
+                  <pre class="v2n-logs-box">{this.dockerLogs}</pre>
+                </ds-panel>
+              )}
+            </div>
+          ) : null}
+        </div>
+      </ds-block>
+    );
+  }
