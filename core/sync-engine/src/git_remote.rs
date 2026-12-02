@@ -68,7 +68,7 @@ impl GitRemoteBackend {
         }
     }
 
-    fn sync_via_libgit2(&self) -> Result<SyncReport, SyncError> {
+    fn sync_via_libgit2(&self, allow_push: bool) -> Result<SyncReport, SyncError> {
         let repo = Repository::open(&self.vault_root)
             .map_err(|e| SyncError::Git(format!("ouverture repo local : {e}")))?;
         let mut remote = self.ensure_origin_remote(&repo)?;
@@ -108,7 +108,7 @@ impl GitRemoteBackend {
             .ok()
             .and_then(|r| r.target());
 
-        if head_oid.is_some() && head_oid != remote_oid_before_push {
+        if allow_push && head_oid.is_some() && head_oid != remote_oid_before_push {
             let push_refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
             remote
                 .push(&[&push_refspec], None)
@@ -308,7 +308,7 @@ impl GitRemoteBackend {
         Ok((1, Vec::new()))
     }
 
-    fn sync_http_via_git_cli(&self) -> Result<SyncReport, SyncError> {
+    fn sync_http_via_git_cli(&self, allow_push: bool) -> Result<SyncReport, SyncError> {
         let branch = self.config.branch.trim();
         let url = self.config.remote_url.trim();
 
@@ -353,27 +353,31 @@ impl GitRemoteBackend {
             }
         }
 
-        let mut push_cmd = Command::new("git");
-        push_cmd.current_dir(&self.vault_root);
-        if let Some(token) = &self.auth_token {
-            push_cmd
-                .arg("-c")
-                .arg(format!("http.extraHeader=Authorization: Bearer {token}"));
-        }
-        let push_out = push_cmd
-            .args(["push", url, &format!("HEAD:refs/heads/{branch}")])
-            .output()
-            .map_err(|e| SyncError::Git(e.to_string()))?;
-        if !push_out.status.success() {
-            return Err(SyncError::Git(
-                String::from_utf8_lossy(&push_out.stderr).trim().to_string(),
-            ));
+        let mut pushed_files = 0usize;
+        if allow_push {
+            let mut push_cmd = Command::new("git");
+            push_cmd.current_dir(&self.vault_root);
+            if let Some(token) = &self.auth_token {
+                push_cmd
+                    .arg("-c")
+                    .arg(format!("http.extraHeader=Authorization: Bearer {token}"));
+            }
+            let push_out = push_cmd
+                .args(["push", url, &format!("HEAD:refs/heads/{branch}")])
+                .output()
+                .map_err(|e| SyncError::Git(e.to_string()))?;
+            if !push_out.status.success() {
+                return Err(SyncError::Git(
+                    String::from_utf8_lossy(&push_out.stderr).trim().to_string(),
+                ));
+            }
+            pushed_files = 1;
         }
 
         Ok(SyncReport {
             backend: SyncBackendKind::GitRemote,
             pulled_files,
-            pushed_files: 1,
+            pushed_files,
             conflicts,
             synced_at: Utc::now(),
         })
@@ -435,9 +439,17 @@ impl SyncBackend for GitRemoteBackend {
 
     async fn sync_now(&self) -> Result<SyncReport, SyncError> {
         if self.is_http_remote() {
-            self.sync_http_via_git_cli()
+            self.sync_http_via_git_cli(true)
         } else {
-            self.sync_via_libgit2()
+            self.sync_via_libgit2(true)
+        }
+    }
+
+    async fn download_only(&self) -> Result<SyncReport, SyncError> {
+        if self.is_http_remote() {
+            self.sync_http_via_git_cli(false)
+        } else {
+            self.sync_via_libgit2(false)
         }
     }
 }

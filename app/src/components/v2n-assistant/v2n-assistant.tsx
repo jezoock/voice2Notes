@@ -295,7 +295,7 @@ export class V2nAssistant {
         {aiOffline && (
           <ds-block section class="v2n-card" label="Information FreeLLMAPI">
             <div class="v2n-stack">
-              <ds-alert type="info" heading="Mode hors-ligne (FreeLLMAPI non connecté)">
+              <ds-alert dismissible type="info" heading="Mode hors-ligne (FreeLLMAPI non connecté)">
                 L'Assistant bascule automatiquement sur la recherche plein texte locale dans tes
                 notes. Configure FreeLLMAPI ou une source externe (Groq, OpenRouter, Gemini…) pour
                 activer les synthèses IA.
@@ -555,8 +555,12 @@ export class V2nAssistant {
 
             {this.lastRunReport && (
               <ds-alert
+                dismissible
                 type={this.lastRunReport.succeeded ? 'success' : 'error'}
                 heading={`Exécution : ${this.lastRunReport.workflow_name}`}
+                onAlertDismissed={() => {
+                  this.lastRunReport = null;
+                }}
               >
                 {this.lastRunReport.succeeded
                   ? this.lastRunReport.steps.map((s) => `[${s.step_id}] ${s.output}`).join(' | ')

@@ -109,7 +109,9 @@ impl<'a> NoteOrganizerAgent<'a> {
     ) -> Result<OrganizeOutcome, OrganizerError> {
         match self.organize_session(vault, session).await {
             Ok(proposal) => Ok(OrganizeOutcome::ProposalReady { proposal }),
-            Err(OrganizerError::Llm(LlmError::OfflineOrExhausted)) => {
+            Err(OrganizerError::Llm(
+                LlmError::OfflineOrExhausted | LlmError::AllSourcesFailed(_),
+            )) => {
                 let raw = session.to_raw_transcript();
                 let (inbox_path, _) = vault.save_inbox_draft(&raw, session.primary_theme())?;
                 Ok(OrganizeOutcome::QueuedInInbox {
@@ -148,7 +150,9 @@ impl<'a> NoteOrganizerAgent<'a> {
                 .await
             {
                 Ok(proposal) => proposals.push(proposal),
-                Err(OrganizerError::Llm(LlmError::OfflineOrExhausted)) => break,
+                Err(OrganizerError::Llm(
+                    LlmError::OfflineOrExhausted | LlmError::AllSourcesFailed(_),
+                )) => break,
                 Err(err) => {
                     tracing::warn!(
                         path = %entry.relative_path,

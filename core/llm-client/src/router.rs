@@ -21,6 +21,9 @@ pub enum LlmError {
     #[error("aucune instance FreeLLMAPI joignable ou tous les modèles compétents sont épuisés")]
     OfflineOrExhausted,
 
+    #[error("toutes les sources IA ont échoué : {0}")]
+    AllSourcesFailed(String),
+
     #[error("configuration FreeLLMAPI invalide : {0}")]
     InvalidConfig(String),
 
@@ -30,6 +33,9 @@ pub enum LlmError {
         status: u16,
         body: String,
     },
+
+    #[error("réponse JSON invalide : {0}")]
+    InvalidResponse(String),
 
     #[error("erreur réseau : {0}")]
     Network(#[from] reqwest::Error),
@@ -210,9 +216,10 @@ impl FreeLlmRouter {
             let mut req = self
                 .http
                 .get(url)
-                .timeout(Duration::from_millis(instance.timeout_ms.max(1_000)));
-            if !instance.api_key.is_empty() {
-                req = req.bearer_auth(&instance.api_key);
+                .timeout(Duration::from_millis(instance.timeout_ms.max(10_000)));
+            let api_key = instance.normalized_api_key();
+            if !api_key.is_empty() {
+                req = req.bearer_auth(api_key);
             }
             req.send()
         };
@@ -320,79 +327,37 @@ impl FreeLlmRouter {
         RouterAvailability::OfflineOrExhausted
     }
 
-    /// Exécute une complétion chat (avec ou sans Tool Calling) en appliquant le
-    /// failover automatique Primaire (téléphone) → Backup (serveur).
+    /// Retourne la chaîne ordonnée de toutes les sources actives (compatibilité
+    /// legacy `primary_local` / `backup_server` puis `external_sources` dans l'ordre).
+    fn ordered_chain(&self) -> Vec<(FreeLlmInstanceConfig, EndpointSource, Option<String>)> {
+        let mut chain = Vec::new();
+        let primary = &self.config.primary_local;
+        if primary.enabled && !primary.base_url.trim().is_empty() {
+            chain.push((primary.clone(), EndpointSource::PrimaryLocal, None));
+        }
+        for (target, ov) in self.fallback_targets() {
+            chain.push((target, EndpointSource::BackupServer, ov));
+        }
+        chain
+    }
+
+    /// Exécute une complétion chat en essayant chaque source dans l'ordre défini par
+    /// l'utilisateur ; toute erreur (réseau, HTTP, réponse invalide) bascule sur la
+    /// source suivante jusqu'à épuisement.
     pub async fn chat_completions(
         &self,
         request: &ChatCompletionRequest,
     ) -> Result<RoutedCompletion, LlmError> {
-        let primary = &self.config.primary_local;
-        let cooldown = Duration::from_secs(self.config.primary_cooldown_secs);
-        let mut tripped_from_primary = false;
-
-        if primary.enabled && !self.breaker.is_open() {
-            let diag = self.probe_instance(primary).await;
-            if diag.competent_ready {
-                match self
-                    .send_chat(primary, EndpointSource::PrimaryLocal, request)
-                    .await
-                {
-                    Ok(result) => {
-                        self.record_chat_ok(&result, &request.model);
-                        return Ok(result);
-                    }
-                    Err(LlmError::UpstreamHttp { status, body, .. })
-                        if should_failover_http(
-                            StatusCode::from_u16(status)
-                                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                            &body,
-                        ) =>
-                    {
-                        if let Some(store) = &self.usage_store {
-                            store.record_error(
-                                EndpointSource::PrimaryLocal,
-                                &request.model,
-                                status == 429 || body.to_lowercase().contains("quota"),
-                            );
-                        }
-                        tracing::warn!(
-                            status,
-                            "instance FreeLLMAPI locale épuisée ou indisponible, bascule vers backup"
-                        );
-                        self.breaker.trip(cooldown);
-                        tripped_from_primary = true;
-                    }
-                    Err(LlmError::Network(err)) => {
-                        if let Some(store) = &self.usage_store {
-                            store.record_error(EndpointSource::PrimaryLocal, &request.model, false);
-                        }
-                        tracing::warn!(%err, "instance FreeLLMAPI locale injoignable, bascule vers backup");
-                        self.breaker.trip(cooldown);
-                        tripped_from_primary = true;
-                    }
-                    Err(other) => {
-                        if let Some(store) = &self.usage_store {
-                            store.record_error(EndpointSource::PrimaryLocal, &request.model, false);
-                        }
-                        return Err(other);
-                    }
-                }
-            } else {
-                tracing::info!(
-                    reachable = diag.reachable,
-                    ready_count = diag.competent_ready_models.len(),
-                    "aucun modèle compétent ready sur l'instance locale, bascule vers backup"
-                );
-                self.breaker.trip(cooldown);
-                tripped_from_primary = true;
-            }
+        let chain = self.ordered_chain();
+        if chain.is_empty() {
+            return Err(LlmError::InvalidConfig(
+                "aucune source IA configurée (Paramètres › Sources)".to_string(),
+            ));
         }
 
-        for (target, model_override) in self.fallback_targets() {
-            let diag = self.probe_instance(&target).await;
-            if !diag.competent_ready {
-                continue;
-            }
+        let mut errors: Vec<String> = Vec::new();
+        let mut failed_before = false;
+        for (target, source, model_override) in chain {
             let effective_req;
             let req_ref = if let Some(overridden) = model_override {
                 let mut cloned = request.clone();
@@ -402,12 +367,9 @@ impl FreeLlmRouter {
             } else {
                 request
             };
-            match self
-                .send_chat(&target, EndpointSource::BackupServer, req_ref)
-                .await
-            {
+            match self.send_chat(&target, source, req_ref).await {
                 Ok(result) => {
-                    if tripped_from_primary {
+                    if failed_before {
                         if let Some(store) = &self.usage_store {
                             store.record_failover();
                         }
@@ -415,301 +377,151 @@ impl FreeLlmRouter {
                     self.record_chat_ok(&result, &req_ref.model);
                     return Ok(result);
                 }
-                Err(LlmError::UpstreamHttp { status, body, .. })
-                    if should_failover_http(
-                        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                        &body,
-                    ) =>
-                {
+                Err(err) => {
                     if let Some(store) = &self.usage_store {
-                        store.record_error(
-                            EndpointSource::BackupServer,
-                            &req_ref.model,
-                            status == 429 || body.to_lowercase().contains("quota"),
+                        let quota = matches!(
+                            &err,
+                            LlmError::UpstreamHttp { status, body, .. }
+                                if *status == 429 || body.to_lowercase().contains("quota")
                         );
+                        store.record_error(source, &req_ref.model, quota);
                     }
-                    continue;
-                }
-                Err(LlmError::Network(_)) => {
-                    if let Some(store) = &self.usage_store {
-                        store.record_error(EndpointSource::BackupServer, &req_ref.model, false);
-                    }
-                    continue;
-                }
-                Err(other) => {
-                    if let Some(store) = &self.usage_store {
-                        store.record_error(EndpointSource::BackupServer, &req_ref.model, false);
-                    }
-                    return Err(other);
+                    tracing::warn!(%err, url = %target.base_url, "source IA en échec, bascule vers la suivante");
+                    errors.push(format!("{} : {err}", target.base_url));
+                    failed_before = true;
                 }
             }
         }
 
-        Err(LlmError::OfflineOrExhausted)
+        Err(LlmError::AllSourcesFailed(errors.join(" | ")))
     }
 
     /// Transcrit un enregistrement audio compressé via `POST /v1/audio/transcriptions`
-    /// avec bascule automatique Primaire → Backup & sources externes.
+    /// en essayant chaque source configurée dans l'ordre de préférence.
     pub async fn transcribe_audio(
         &self,
         request: &AudioTranscriptionRequest,
     ) -> Result<AudioTranscriptionResponse, LlmError> {
-        let primary = &self.config.primary_local;
-        let cooldown = Duration::from_secs(self.config.primary_cooldown_secs);
-        let audio_len = request.audio_bytes.len() as u64;
-        let mut tripped_from_primary = false;
-
-        if primary.enabled && !self.breaker.is_open() {
-            match self
-                .send_transcription(primary, EndpointSource::PrimaryLocal, request)
-                .await
-            {
-                Ok(resp) => {
-                    if let Some(store) = &self.usage_store {
-                        let model = resp.routed_via.as_deref().unwrap_or(&request.model);
-                        store.record_transcription_success(
-                            EndpointSource::PrimaryLocal,
-                            model,
-                            audio_len,
-                        );
-                    }
-                    return Ok(resp);
-                }
-                Err(LlmError::UpstreamHttp { status, body, .. })
-                    if should_failover_http(
-                        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                        &body,
-                    ) =>
-                {
-                    if let Some(store) = &self.usage_store {
-                        store.record_error(
-                            EndpointSource::PrimaryLocal,
-                            &request.model,
-                            status == 429,
-                        );
-                    }
-                    tracing::warn!(status, "STT FreeLLMAPI local épuisé, bascule vers backup");
-                    self.breaker.trip(cooldown);
-                    tripped_from_primary = true;
-                }
-                Err(LlmError::Network(err)) => {
-                    if let Some(store) = &self.usage_store {
-                        store.record_error(EndpointSource::PrimaryLocal, &request.model, false);
-                    }
-                    tracing::warn!(%err, "STT FreeLLMAPI local injoignable, bascule vers backup");
-                    self.breaker.trip(cooldown);
-                    tripped_from_primary = true;
-                }
-                Err(other) => return Err(other),
-            }
+        let chain = self.ordered_chain();
+        if chain.is_empty() {
+            return Err(LlmError::InvalidConfig(
+                "aucune source IA configurée (Paramètres › Sources)".to_string(),
+            ));
         }
+        let audio_len = request.audio_bytes.len() as u64;
+        let mut errors: Vec<String> = Vec::new();
+        let mut failed_before = false;
 
-        for (target, _) in self.fallback_targets() {
-            match self
-                .send_transcription(&target, EndpointSource::BackupServer, request)
-                .await
-            {
+        for (target, source, _) in chain {
+            match self.send_transcription(&target, source, request).await {
                 Ok(resp) => {
                     if let Some(store) = &self.usage_store {
-                        if tripped_from_primary {
+                        if failed_before {
                             store.record_failover();
                         }
                         let model = resp.routed_via.as_deref().unwrap_or(&request.model);
-                        store.record_transcription_success(
-                            EndpointSource::BackupServer,
-                            model,
-                            audio_len,
-                        );
+                        store.record_transcription_success(source, model, audio_len);
                     }
                     return Ok(resp);
                 }
-                Err(LlmError::UpstreamHttp { status, body, .. })
-                    if should_failover_http(
-                        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                        &body,
-                    ) =>
-                {
+                Err(err) => {
                     if let Some(store) = &self.usage_store {
-                        store.record_error(
-                            EndpointSource::BackupServer,
-                            &request.model,
-                            status == 429,
-                        );
+                        let quota = matches!(&err, LlmError::UpstreamHttp { status: 429, .. });
+                        store.record_error(source, &request.model, quota);
                     }
-                    continue;
+                    tracing::warn!(%err, url = %target.base_url, "STT en échec, bascule vers la source suivante");
+                    errors.push(format!("{} : {err}", target.base_url));
+                    failed_before = true;
                 }
-                Err(LlmError::Network(_)) => continue,
-                Err(other) => return Err(other),
             }
         }
 
-        Err(LlmError::OfflineOrExhausted)
+        Err(LlmError::AllSourcesFailed(errors.join(" | ")))
     }
 
-    /// Calcule des vecteurs d'embeddings via `POST /v1/embeddings` avec failover Primaire → Backup & sources externes.
+    /// Calcule des vecteurs d'embeddings via `POST /v1/embeddings` en essayant chaque
+    /// source configurée dans l'ordre de préférence.
     pub async fn create_embeddings(
         &self,
         request: &EmbeddingsRequest,
     ) -> Result<EmbeddingsResponse, LlmError> {
-        let primary = &self.config.primary_local;
-        let cooldown = Duration::from_secs(self.config.primary_cooldown_secs);
+        let chain = self.ordered_chain();
+        if chain.is_empty() {
+            return Err(LlmError::InvalidConfig(
+                "aucune source IA configurée (Paramètres › Sources)".to_string(),
+            ));
+        }
         let est_tokens: u64 = request
             .input
             .iter()
             .map(|s| ((s.len() as u64) / 4).max(1))
             .sum();
-        let mut tripped_from_primary = false;
+        let mut errors: Vec<String> = Vec::new();
+        let mut failed_before = false;
 
-        if primary.enabled && !self.breaker.is_open() {
-            match self
-                .send_embeddings(primary, EndpointSource::PrimaryLocal, request)
-                .await
-            {
+        for (target, source, _) in chain {
+            match self.send_embeddings(&target, source, request).await {
                 Ok(resp) => {
                     if let Some(store) = &self.usage_store {
-                        let model = resp.routed_via.as_deref().unwrap_or(&request.model);
-                        store.record_embeddings_success(
-                            EndpointSource::PrimaryLocal,
-                            model,
-                            est_tokens,
-                        );
-                    }
-                    return Ok(resp);
-                }
-                Err(LlmError::UpstreamHttp { status, body, .. })
-                    if should_failover_http(
-                        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                        &body,
-                    ) =>
-                {
-                    if let Some(store) = &self.usage_store {
-                        store.record_error(
-                            EndpointSource::PrimaryLocal,
-                            &request.model,
-                            status == 429,
-                        );
-                    }
-                    self.breaker.trip(cooldown);
-                    tripped_from_primary = true;
-                }
-                Err(LlmError::Network(_)) => {
-                    self.breaker.trip(cooldown);
-                    tripped_from_primary = true;
-                }
-                Err(other) => return Err(other),
-            }
-        }
-
-        for (target, _) in self.fallback_targets() {
-            match self
-                .send_embeddings(&target, EndpointSource::BackupServer, request)
-                .await
-            {
-                Ok(resp) => {
-                    if let Some(store) = &self.usage_store {
-                        if tripped_from_primary {
+                        if failed_before {
                             store.record_failover();
                         }
                         let model = resp.routed_via.as_deref().unwrap_or(&request.model);
-                        store.record_embeddings_success(
-                            EndpointSource::BackupServer,
-                            model,
-                            est_tokens,
-                        );
+                        store.record_embeddings_success(source, model, est_tokens);
                     }
                     return Ok(resp);
                 }
-                Err(LlmError::UpstreamHttp { status, body, .. })
-                    if should_failover_http(
-                        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                        &body,
-                    ) =>
-                {
-                    continue;
+                Err(err) => {
+                    if let Some(store) = &self.usage_store {
+                        let quota = matches!(&err, LlmError::UpstreamHttp { status: 429, .. });
+                        store.record_error(source, &request.model, quota);
+                    }
+                    tracing::warn!(%err, url = %target.base_url, "embeddings en échec, bascule vers la source suivante");
+                    errors.push(format!("{} : {err}", target.base_url));
+                    failed_before = true;
                 }
-                Err(LlmError::Network(_)) => continue,
-                Err(other) => return Err(other),
             }
         }
 
-        Err(LlmError::OfflineOrExhausted)
+        Err(LlmError::AllSourcesFailed(errors.join(" | ")))
     }
 
-    /// Synthétise une réponse vocale via `POST /v1/audio/speech` avec failover Primaire → Backup & sources externes.
+    /// Synthétise une réponse vocale via `POST /v1/audio/speech` en essayant chaque
+    /// source configurée dans l'ordre de préférence.
     pub async fn text_to_speech(
         &self,
         request: &TextToSpeechRequest,
     ) -> Result<TextToSpeechResponse, LlmError> {
-        let primary = &self.config.primary_local;
-        let cooldown = Duration::from_secs(self.config.primary_cooldown_secs);
-        let mut tripped_from_primary = false;
-
-        if primary.enabled && !self.breaker.is_open() {
-            match self
-                .send_tts(primary, EndpointSource::PrimaryLocal, request)
-                .await
-            {
-                Ok(resp) => {
-                    if let Some(store) = &self.usage_store {
-                        let model = resp.routed_via.as_deref().unwrap_or(&request.model);
-                        store.record_tts_success(
-                            EndpointSource::PrimaryLocal,
-                            model,
-                            resp.audio_bytes.len() as u64,
-                        );
-                    }
-                    return Ok(resp);
-                }
-                Err(LlmError::UpstreamHttp { status, body, .. })
-                    if should_failover_http(
-                        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                        &body,
-                    ) =>
-                {
-                    self.breaker.trip(cooldown);
-                    tripped_from_primary = true;
-                }
-                Err(LlmError::Network(_)) => {
-                    self.breaker.trip(cooldown);
-                    tripped_from_primary = true;
-                }
-                Err(other) => return Err(other),
-            }
+        let chain = self.ordered_chain();
+        if chain.is_empty() {
+            return Err(LlmError::InvalidConfig(
+                "aucune source IA configurée (Paramètres › Sources)".to_string(),
+            ));
         }
+        let mut errors: Vec<String> = Vec::new();
+        let mut failed_before = false;
 
-        for (target, _) in self.fallback_targets() {
-            match self
-                .send_tts(&target, EndpointSource::BackupServer, request)
-                .await
-            {
+        for (target, source, _) in chain {
+            match self.send_tts(&target, source, request).await {
                 Ok(resp) => {
                     if let Some(store) = &self.usage_store {
-                        if tripped_from_primary {
+                        if failed_before {
                             store.record_failover();
                         }
                         let model = resp.routed_via.as_deref().unwrap_or(&request.model);
-                        store.record_tts_success(
-                            EndpointSource::BackupServer,
-                            model,
-                            resp.audio_bytes.len() as u64,
-                        );
+                        store.record_tts_success(source, model, resp.audio_bytes.len() as u64);
                     }
                     return Ok(resp);
                 }
-                Err(LlmError::UpstreamHttp { status, body, .. })
-                    if should_failover_http(
-                        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                        &body,
-                    ) =>
-                {
-                    continue;
+                Err(err) => {
+                    tracing::warn!(%err, url = %target.base_url, "TTS en échec, bascule vers la source suivante");
+                    errors.push(format!("{} : {err}", target.base_url));
+                    failed_before = true;
                 }
-                Err(LlmError::Network(_)) => continue,
-                Err(other) => return Err(other),
             }
         }
 
-        Err(LlmError::OfflineOrExhausted)
+        Err(LlmError::AllSourcesFailed(errors.join(" | ")))
     }
 
     fn record_chat_ok(&self, completion: &RoutedCompletion, requested_model: &str) {
@@ -745,10 +557,11 @@ impl FreeLlmRouter {
         let mut req = self
             .http
             .post(url)
-            .timeout(Duration::from_millis(instance.timeout_ms.max(15_000)))
+            .timeout(Duration::from_millis(instance.timeout_ms.max(90_000)))
             .json(request);
-        if !instance.api_key.is_empty() {
-            req = req.bearer_auth(&instance.api_key);
+        let api_key = instance.normalized_api_key();
+        if !api_key.is_empty() {
+            req = req.bearer_auth(api_key);
         }
 
         let resp = req.send().await?;
@@ -786,10 +599,11 @@ impl FreeLlmRouter {
         let mut req = self
             .http
             .post(url)
-            .timeout(Duration::from_millis(instance.timeout_ms.max(20_000)))
+            .timeout(Duration::from_millis(instance.timeout_ms.max(45_000)))
             .json(request);
-        if !instance.api_key.is_empty() {
-            req = req.bearer_auth(&instance.api_key);
+        let api_key = instance.normalized_api_key();
+        if !api_key.is_empty() {
+            req = req.bearer_auth(api_key);
         }
 
         let resp = req.send().await?;
@@ -834,11 +648,12 @@ impl FreeLlmRouter {
         let mut req = self
             .http
             .post(url)
-            .timeout(Duration::from_millis(instance.timeout_ms.max(15_000)))
+            .timeout(Duration::from_millis(instance.timeout_ms.max(60_000)))
             .json(request);
 
-        if !instance.api_key.is_empty() {
-            req = req.bearer_auth(&instance.api_key);
+        let api_key = instance.normalized_api_key();
+        if !api_key.is_empty() {
+            req = req.bearer_auth(api_key);
         }
 
         let resp = req.send().await?;
@@ -858,7 +673,17 @@ impl FreeLlmRouter {
             });
         }
 
-        let payload = resp.json::<ChatCompletionResponse>().await?;
+        let raw_body = resp.text().await?;
+        let payload = serde_json::from_str::<ChatCompletionResponse>(&raw_body).map_err(|e| {
+            let preview: String = raw_body.chars().take(240).collect();
+            LlmError::InvalidResponse(format!("{e} — extrait : {preview}"))
+        })?;
+        if payload.choices.is_empty() {
+            let preview: String = raw_body.chars().take(240).collect();
+            return Err(LlmError::InvalidResponse(format!(
+                "aucun choix dans la réponse — extrait : {preview}"
+            )));
+        }
         Ok(RoutedCompletion {
             source: source_kind,
             routed_via,
@@ -893,8 +718,9 @@ impl FreeLlmRouter {
             .post(url)
             .timeout(Duration::from_millis(instance.timeout_ms.max(30_000)))
             .multipart(form);
-        if !instance.api_key.is_empty() {
-            req = req.bearer_auth(&instance.api_key);
+        let api_key = instance.normalized_api_key();
+        if !api_key.is_empty() {
+            req = req.bearer_auth(api_key);
         }
 
         let resp = req.send().await?;
@@ -914,7 +740,11 @@ impl FreeLlmRouter {
             });
         }
 
-        let payload = resp.json::<RawTranscriptionPayload>().await?;
+        let raw_body = resp.text().await?;
+        let payload = serde_json::from_str::<RawTranscriptionPayload>(&raw_body).map_err(|e| {
+            let preview: String = raw_body.chars().take(240).collect();
+            LlmError::InvalidResponse(format!("{e} — extrait : {preview}"))
+        })?;
         Ok(AudioTranscriptionResponse {
             text: payload.text,
             source: source_kind,

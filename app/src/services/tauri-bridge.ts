@@ -1,4 +1,5 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke as tauriInvoke } from '@tauri-apps/api/core';
+import { pushDebug, stringifyForDebug } from './debug-log';
 import type {
   AiCleanedCapture,
   AppConfig,
@@ -20,6 +21,7 @@ import type {
   LlmProbeReport,
   LlmUsageSummary,
   MultiSyncReport,
+  SyncReport,
   NoteDocument,
   NoteFrontmatter,
   PendingProposalBundle,
@@ -39,6 +41,31 @@ import type {
   WorkflowRunReport,
 } from '../types';
 
+/** `invoke` instrumenté : chaque appel API est tracé dans la fenêtre de debug. */
+async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  const started = performance.now();
+  try {
+    const result = await tauriInvoke<T>(command, args);
+    pushDebug({
+      kind: 'api',
+      level: 'info',
+      message: `${command} ✓`,
+      detail: `args=${stringifyForDebug(args ?? {}, 300)} → ${stringifyForDebug(result, 300)}`,
+      durationMs: Math.round(performance.now() - started),
+    });
+    return result;
+  } catch (err) {
+    pushDebug({
+      kind: 'api',
+      level: 'error',
+      message: `${command} ✗`,
+      detail: `args=${stringifyForDebug(args ?? {}, 300)} → ${stringifyForDebug(err, 500)}`,
+      durationMs: Math.round(performance.now() - started),
+    });
+    throw err;
+  }
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
@@ -51,17 +78,13 @@ const demoConfig: AppConfig = {
   git_author: { name: 'voice2Notes', email: 'voice2notes@local' },
   llm: {
     primary_local: {
-      base_url: 'http://127.0.0.1:3001/v1',
-      api_key: '',
-      enabled: true,
-      timeout_ms: 4000,
-    },
-    backup_server: {
       base_url: '',
       api_key: '',
       enabled: false,
-      timeout_ms: 6000,
+      timeout_ms: 4000,
     },
+    backup_server: null,
+    external_sources: [],
     competency: {
       default_model: 'auto:smart',
       preferred_model_patterns: ['gemini', 'llama-3.3-70b', 'qwen'],
@@ -73,7 +96,7 @@ const demoConfig: AppConfig = {
   agent: { model: 'auto:smart', max_tool_turns: 5, temperature: 0.2 },
   sync: {
     primary_mode: 'git_remote',
-    git_remote: { remote_url: '', branch: 'main', auto_push: false },
+    git_remote: null,
     backup_targets: [],
     wifi_only: false,
   },
@@ -662,6 +685,45 @@ export async function syncNow(): Promise<MultiSyncReport> {
     backups: [],
     warnings: [],
   };
+}
+
+export async function syncSource(sourceId: string): Promise<SyncReport> {
+  if (isTauriRuntime()) {
+    return invoke<SyncReport>('sync_source', { sourceId });
+  }
+  return {
+    backend: sourceId === 'git' ? 'git_remote' : 'ftp_backup',
+    pulled_files: 0,
+    pushed_files: 0,
+    conflicts: [],
+    synced_at: new Date().toISOString(),
+  };
+}
+
+export async function downloadSource(sourceId: string): Promise<SyncReport> {
+  if (isTauriRuntime()) {
+    return invoke<SyncReport>('sync_download_source', { sourceId });
+  }
+  return {
+    backend: sourceId === 'git' ? 'git_remote' : 'ftp_backup',
+    pulled_files: 0,
+    pushed_files: 0,
+    conflicts: [],
+    synced_at: new Date().toISOString(),
+  };
+}
+
+export async function syncToSourceOfTruth(): Promise<MultiSyncReport> {
+  if (isTauriRuntime()) {
+    return invoke<MultiSyncReport>('sync_to_source_of_truth');
+  }
+  return { primary: null, backups: [], warnings: [] };
+}
+
+export async function testStorageSource(sourceId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('test_storage_source', { sourceId });
+  }
 }
 
 export async function syncListConflicts(): Promise<ConflictDetail[]> {

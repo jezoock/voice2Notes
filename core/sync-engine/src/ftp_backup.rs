@@ -181,6 +181,100 @@ impl SyncBackend for FtpBackupBackend {
             synced_at: Utc::now(),
         })
     }
+
+    async fn download_only(&self) -> Result<SyncReport, SyncError> {
+        let mut session = self.connect().await?;
+        let local =
+            scan_working_tree(&self.vault_root).map_err(|e| SyncError::Io(e.to_string()))?;
+        let remote_manifest_path = self.remote_path_for(SYNC_MANIFEST_FILENAME);
+        let remote: WorkingTreeManifest = match session.retr(&remote_manifest_path).await {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(_) => WorkingTreeManifest::default(),
+        };
+        let mut pulled_files = 0usize;
+
+        for (rel, entry) in &remote.files {
+            if local
+                .files
+                .get(rel)
+                .is_some_and(|l| l.sha256 == entry.sha256)
+            {
+                continue;
+            }
+            let bytes = session.retr(&self.remote_path_for(rel)).await?;
+            let abs = self.vault_root.join(rel);
+            if let Some(parent) = abs.parent() {
+                fs::create_dir_all(parent).map_err(|e| SyncError::Io(e.to_string()))?;
+            }
+            fs::write(&abs, bytes).map_err(|e| SyncError::Io(e.to_string()))?;
+            pulled_files += 1;
+        }
+
+        if pulled_files > 0 {
+            let repo =
+                GitRepo::open(&self.vault_root).map_err(|e| SyncError::Vault(e.to_string()))?;
+            repo.commit_all("sync(ftp): téléchargement depuis FTP", &self.author)
+                .map_err(|e| SyncError::Vault(e.to_string()))?;
+        }
+        let _ = session.command("QUIT").await;
+
+        Ok(SyncReport {
+            backend: SyncBackendKind::FtpBackup,
+            pulled_files,
+            pushed_files: 0,
+            conflicts: Vec::new(),
+            synced_at: Utc::now(),
+        })
+    }
+
+    async fn push_from_local(&self) -> Result<SyncReport, SyncError> {
+        let mut session = self.connect().await?;
+        let base_dir = self.config.remote_dir.trim_end_matches('/');
+        if !base_dir.is_empty() {
+            let _ = session.command(&format!("MKD {base_dir}")).await;
+        }
+        let local =
+            scan_working_tree(&self.vault_root).map_err(|e| SyncError::Io(e.to_string()))?;
+        let remote_manifest_path = self.remote_path_for(SYNC_MANIFEST_FILENAME);
+        let remote: WorkingTreeManifest = match session.retr(&remote_manifest_path).await {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(_) => WorkingTreeManifest::default(),
+        };
+        let mut pushed_files = 0usize;
+
+        for (rel, entry) in &local.files {
+            if remote
+                .files
+                .get(rel)
+                .is_some_and(|r| r.sha256 == entry.sha256)
+            {
+                continue;
+            }
+            let bytes = fs::read(self.vault_root.join(rel))
+                .map_err(|e| SyncError::Io(format!("lecture {rel} : {e}")))?;
+            self.ensure_remote_parents(&mut session, rel).await;
+            session.stor(&self.remote_path_for(rel), &bytes).await?;
+            pushed_files += 1;
+        }
+
+        let manifest_bytes =
+            serde_json::to_vec_pretty(&local).map_err(|e| SyncError::Io(e.to_string()))?;
+        session.stor(&remote_manifest_path, &manifest_bytes).await?;
+        let base_manifest_path = self
+            .vault_root
+            .join(".git")
+            .join("voice2notes-ftp-base.json");
+        let _ = fs::write(&base_manifest_path, &manifest_bytes);
+        let _ = session.command("QUIT").await;
+
+        Ok(SyncReport {
+            backend: SyncBackendKind::FtpBackup,
+            pulled_files: 0,
+            pushed_files,
+            conflicts: Vec::new(),
+            synced_at: Utc::now(),
+        })
+    }
 }
 
 impl FtpBackupBackend {

@@ -920,3 +920,106 @@ ds-trigger[disabled] {
   opacity: 0.55;
   pointer-events: none;
 }
+
+// ---- Pastille d'état des sources sur le bouton Sync -------------------------
+#v2n-quick-sync {
+  position: relative;
+}
+
+.v2n-status-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: var(--ds-color-gray-base);
+  border: 2px solid var(--ds-color-gray-white);
+  box-sizing: content-box;
+
+  &[data-state='ok'] {
+    background: #16a34a;
+  }
+
+  &[data-state='warning'] {
+    background: #d97706;
+  }
+
+  &[data-state='error'] {
+    background: #ef4444;
+  }
+
+  &[data-state='syncing'] {
+    background: var(--ds-color-primary-base);
+    animation: v2n-pulse 1s ease-in-out infinite;
+  }
+}
+
+@keyframes v2n-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+// ---- Fenêtre de debug --------------------------------------------------------
+.v2n-debug__log {
+  max-height: 60vh;
+  min-width: min(90vw, 56rem);
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.v2n-debug__row {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 0.5rem;
+  padding: 0.2rem 0.4rem;
+  border-radius: 0.3rem;
+  border-left: 3px solid var(--ds-color-gray-base);
+
+  &--warn {
+    border-left-color: #d97706;
+  }
+
+  &--error {
+    border-left-color: #ef4444;
+  }
+
+  &--info {
+    border-left-color: var(--ds-color-primary-base);
+  }
+}
+
+.v2n-debug__time,
+.v2n-debug__kind {
+  color: var(--ds-color-gray-dark);
+}
+
+.v2n-debug__msg {
+  word-break: break-word;
+
+  small {
+    display: block;
+    color: var(--ds-color-gray-dark);
+  }
+}
+
+// ---- Résumé compact de consommation IA ---------------------------------------
+.v2n-usage-compact {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  align-items: center;
+}
+
+.v2n-usage-compact__item strong {
+  margin-left: 0.25rem;
+}
+
+.v2n-source-card + .v2n-source-card {
+  margin-top: 0.75rem;
+}

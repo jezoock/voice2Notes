@@ -136,7 +136,7 @@ export class V2nProposals {
                 <span>Actualiser</span>
               </ds-trigger>
             </div>
-            <ds-alert type="info" heading="Aucune proposition en attente">
+            <ds-alert dismissible type="info" heading="Aucune proposition en attente">
               Enregistre une note vocale et choisis « 3. Classement auto (Agent IA) », ou retraite
               les brouillons de <code>_inbox/</code> pour voir ici les propositions de classement
               avant écriture Git.

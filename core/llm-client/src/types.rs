@@ -31,16 +31,47 @@ pub struct ToolCallFunction {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolCall {
+    #[serde(default)]
     pub id: String,
-    #[serde(rename = "type")]
+    #[serde(default, rename = "type")]
     pub kind: String,
     pub function: ToolCallFunction,
 }
 
+fn deserialize_flexible_content<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    Ok(match val {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s),
+        Some(Value::Array(items)) => {
+            let joined = items
+                .into_iter()
+                .filter_map(|item| {
+                    item.get("text")
+                        .and_then(Value::as_str)
+                        .or_else(|| item.as_str())
+                        .map(ToString::to_string)
+                })
+                .collect::<Vec<_>>()
+                .join("");
+            Some(joined)
+        }
+        Some(other) => Some(other.to_string()),
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChatMessage {
+    #[serde(default)]
     pub role: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_flexible_content"
+    )]
     pub content: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCall>>,
@@ -183,6 +214,7 @@ impl ChatCompletionRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatCompletionChoice {
+    #[serde(default)]
     pub index: usize,
     pub message: ChatMessage,
     pub finish_reason: Option<String>,
@@ -199,6 +231,7 @@ pub struct TokenUsage {
 pub struct ChatCompletionResponse {
     pub id: Option<String>,
     pub model: Option<String>,
+    #[serde(default)]
     pub choices: Vec<ChatCompletionChoice>,
     pub usage: Option<TokenUsage>,
 }

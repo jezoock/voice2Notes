@@ -57,7 +57,8 @@ export type SyncBackendKind =
   | 'git_remote'
   | 'ftp_backup'
   | 'sftp_backup'
-  | 'google_drive_backup';
+  | 'google_drive_backup'
+  | 'obsidian_vault';
 
 export interface GitRemoteConfig {
   remote_url: string;
@@ -67,6 +68,8 @@ export interface GitRemoteConfig {
 }
 
 export interface BackupTargetConfig {
+  id: string;
+  name: string;
   kind: SyncBackendKind;
   endpoint: string;
   remote_dir: string;
@@ -80,6 +83,7 @@ export interface SyncConfig {
   git_remote: GitRemoteConfig | null;
   backup_targets: BackupTargetConfig[];
   wifi_only: boolean;
+  source_of_truth?: string | null;
 }
 
 export interface DesktopSettings {
