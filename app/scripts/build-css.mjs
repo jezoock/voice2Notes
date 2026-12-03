@@ -9,7 +9,7 @@ const outDir = path.join(appDir, 'dist', 'css');
 
 fs.mkdirSync(outDir, { recursive: true });
 
-for (const theme of ['dark', 'light', 'neumorphism']) {
+for (const theme of ['dark', 'light', 'neumorphism', 'neumorphism-dark']) {
   const input = path.join(themesDir, `${theme}.scss`);
   const result = sass.compile(input, {
     loadPaths: [path.join(appDir, 'node_modules'), themesDir],

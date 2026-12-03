@@ -9,7 +9,7 @@
       (function () {
         try {
           var saved = localStorage.getItem('v2n-theme');
-          if (saved === 'light' || saved === 'dark' || saved === 'neumorphism') {
+          if (saved === 'light' || saved === 'dark' || saved === 'neumorphism' || saved === 'neumorphism-dark') {
             document.documentElement.setAttribute('data-theme', saved);
             var link = document.getElementById('v2n-theme-css');
             if (link) link.setAttribute('href', '/css/' + saved + '.css');
@@ -65,6 +65,18 @@
               <ds-icon type="arrows-cw"></ds-icon>
               <span id="v2n-quick-sync-label" class="v2n-desktop-only">Sync</span>
               <span id="v2n-sync-status" class="v2n-status-dot" data-state="idle" aria-hidden="true"></span>
+            </ds-trigger>
+
+            <ds-trigger
+              id="v2n-ai-status-btn"
+              target="#v2n-app"
+              action='navigate:["settings"]'
+              type="button"
+              mods="sm,stl-3"
+              label="État des sources IA"
+            >
+              <ds-icon type="upload-cloud"></ds-icon>
+              <span id="v2n-ai-status-dot" class="v2n-status-dot" data-state="error" aria-hidden="true"></span>
             </ds-trigger>
 
             <ds-trigger
@@ -153,7 +165,7 @@
             type="button"
             mods="sm,stl-2"
           >
-            Annuler
+            <span id="v2n-confirm-cancel-label">Annuler</span>
           </ds-trigger>
           <ds-trigger
             id="v2n-confirm-ok"
@@ -162,7 +174,7 @@
             type="button"
             mods="sm,stl-1"
           >
-            Confirmer
+            <span id="v2n-confirm-ok-label">Confirmer</span>
           </ds-trigger>
         </div>
       </ds-modal>

@@ -4,6 +4,7 @@ import { isTauriRuntime, openExternalUrl } from '../../services/tauri-bridge';
 import {
   bootstrapStore,
   cycleTheme,
+  getStoreState,
   getThemeLabel,
   openNoteInExplorer,
   refreshConfigAndUsage,
@@ -12,12 +13,16 @@ import {
   resolveConfirmModal,
   setActiveView,
   setTheme,
+  setThemeFamily,
+  setThemeVariant,
   showToast,
   subscribeStore,
   toggleRail,
   triggerSyncNow,
   type SharedAppState,
+  type ThemeFamily,
   type ThemeId,
+  type ThemeVariant,
   type ViewId,
 } from '../../state/app-store';
 
@@ -79,6 +84,20 @@ export class V2nApp {
   async setTheme(theme: ThemeId): Promise<void> {
     setTheme(theme);
     showToast(`Thème activé : ${getThemeLabel(theme)}`);
+  }
+
+  @Method()
+  async setThemeFamily(family: ThemeFamily): Promise<void> {
+    setThemeFamily(family);
+    const current = getStoreState().theme;
+    showToast(`Thème activé : ${getThemeLabel(current)}`);
+  }
+
+  @Method()
+  async setThemeVariant(variant: ThemeVariant): Promise<void> {
+    setThemeVariant(variant);
+    const current = getStoreState().theme;
+    showToast(`Déclinaison activée : ${getThemeLabel(current)}`);
   }
 
   @Method()
@@ -159,7 +178,40 @@ export class V2nApp {
     }
   }
 
+  private matchesShortcut(ev: KeyboardEvent, shortcutStr: string): boolean {
+    const parts = shortcutStr
+      .split('+')
+      .map((p) => p.trim().toLowerCase())
+      .filter(Boolean);
+    if (parts.length === 0) return false;
+    const needCtrl = parts.includes('ctrl') || parts.includes('control');
+    const needShift = parts.includes('shift') || parts.includes('maj');
+    const needAlt = parts.includes('alt') || parts.includes('option');
+    const needMeta = parts.includes('super') || parts.includes('meta') || parts.includes('cmd') || parts.includes('win');
+    if (ev.ctrlKey !== needCtrl || ev.shiftKey !== needShift || ev.altKey !== needAlt || ev.metaKey !== needMeta) {
+      return false;
+    }
+    const keyPart = parts.find(
+      (p) => !['ctrl', 'control', 'shift', 'maj', 'alt', 'option', 'super', 'meta', 'cmd', 'win'].includes(p),
+    );
+    if (!keyPart) return false;
+    if (keyPart === 'space' || keyPart === 'espace') {
+      return ev.code === 'Space' || ev.key === ' ';
+    }
+    return ev.key.toLowerCase() === keyPart || ev.code.toLowerCase() === `key${keyPart}`;
+  }
+
   private handleKeydown(ev: KeyboardEvent): void {
+    const activeTag = (ev.target as HTMLElement | null)?.tagName;
+    const isEditingField =
+      activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+    const configuredShortcut =
+      getStoreState().config?.desktop?.dictaphone_shortcut?.trim() || 'Ctrl+Shift+Space';
+    if (!isEditingField && this.matchesShortcut(ev, configuredShortcut)) {
+      ev.preventDefault();
+      void this.toggleRecord();
+      return;
+    }
     if (!(ev.ctrlKey || ev.metaKey)) return;
     const key = ev.key.toLowerCase();
     if (key === 'k') {
@@ -189,21 +241,36 @@ export class V2nApp {
 
     const dot = this.el.querySelector<HTMLElement>('#v2n-sync-status');
     if (dot) {
-      const aiOffline =
-        s.status?.llm_status === 'offline_or_exhausted' &&
-        (s.config?.llm.external_sources ?? []).some((x) => x.enabled);
-      let dotState: string = s.syncStatus;
-      let dotTitle = s.syncStatusMessage;
-      if (s.syncing) {
-        dotState = 'syncing';
-        dotTitle = 'Synchronisation en cours…';
-      } else if (aiOffline && dotState !== 'error') {
-        dotState = 'warning';
-        dotTitle = `${dotTitle} · Aucune source IA joignable`;
-      }
+      const dotState = s.syncing ? 'syncing' : s.syncStatus;
+      const dotTitle = s.syncing ? 'Synchronisation en cours…' : s.syncStatusMessage;
       dot.dataset.state = dotState;
       dot.title = dotTitle;
       syncTrigger?.setAttribute('label', `Synchroniser les sources — ${dotTitle}`);
+    }
+
+    const aiBtn = this.el.querySelector<HTMLDsTriggerElement>('#v2n-ai-status-btn');
+    const aiDot = this.el.querySelector<HTMLElement>('#v2n-ai-status-dot');
+    if (aiDot) {
+      const enabled =
+        s.status?.llm_enabled_sources ??
+        (s.config?.llm.external_sources ?? []).filter((x) => x.enabled).length;
+      const ready = s.status?.llm_ready_sources ?? 0;
+      let aiState: 'error' | 'warning' | 'ok' = 'error';
+      let aiTitle = 'Sources IA : aucune disponible';
+      if (enabled > 0 && ready >= enabled) {
+        aiState = 'ok';
+        aiTitle = `Sources IA : toutes disponibles (${ready}/${enabled})`;
+      } else if (ready > 0) {
+        aiState = 'warning';
+        aiTitle = `Sources IA : partiellement disponibles (${ready}/${enabled})`;
+      } else if (enabled > 0) {
+        aiState = 'error';
+        aiTitle = `Sources IA : aucune joignable (0/${enabled})`;
+      }
+      aiDot.dataset.state = aiState;
+      aiDot.title = aiTitle;
+      aiBtn?.setAttribute('data-ai-state', aiState);
+      aiBtn?.setAttribute('label', aiTitle);
     }
 
     const conflictsTrigger = this.el.querySelector<HTMLElement>('#v2n-conflicts-trigger');

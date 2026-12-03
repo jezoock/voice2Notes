@@ -568,3 +568,61 @@ async fn transcribes_audio_with_primary_to_backup_failover() {
     assert_eq!(primary.transcription_hits.load(Ordering::SeqCst), 1);
     assert_eq!(backup.transcription_hits.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn tries_preferred_models_in_order_and_exposes_available_models() {
+    let srv = MockFreeLlmServer::start(|_, path, body| {
+        if path.starts_with("/v1/models") {
+            MockResponse::ok_json(
+                json!({
+                    "data": [
+                        { "id": "auto", "execution_status": "ready" },
+                        { "id": "auto:smart", "execution_status": "ready" },
+                        { "id": "model-fail", "execution_status": "ready" },
+                        { "id": "model-ok", "execution_status": "ready" }
+                    ]
+                }),
+                None,
+            )
+        } else if body.contains("\"model\":\"model-fail\"") {
+            MockResponse::err_json(429, "Too Many Requests", json!({ "error": "rate limit" }))
+        } else {
+            MockResponse::ok_json(
+                chat_ok_payload("Réponse via model-ok", "model-ok"),
+                Some("freellmapi/model-ok"),
+            )
+        }
+    })
+    .await;
+
+    let router = FreeLlmRouter::new(FailoverRouterConfig {
+        primary_local: FreeLlmInstanceConfig::disabled(),
+        backup_server: None,
+        external_sources: vec![voice2notes_llm_client::ExternalLlmSource {
+            id: "s1".to_string(),
+            name: "FreeLLMAPI".to_string(),
+            base_url: srv.base_url.clone(),
+            api_key: String::new(),
+            model_override: None,
+            preferred_models: vec!["model-fail".to_string(), "model-ok".to_string()],
+            enabled: true,
+            timeout_ms: 4_000,
+        }],
+        competency: CompetencyPolicy::default(),
+        primary_cooldown_secs: 60,
+    })
+    .unwrap();
+
+    let diag = router
+        .probe_instance(&router.config().external_sources[0].to_instance_config())
+        .await;
+    assert_eq!(
+        diag.available_models,
+        vec!["auto", "auto:smart", "model-fail", "model-ok"]
+    );
+
+    let req = ChatCompletionRequest::new("auto:smart", vec![ChatMessage::user("Salut")]);
+    let res = router.chat_completions(&req).await.unwrap();
+    assert_eq!(res.response.model.as_deref(), Some("model-ok"));
+    assert_eq!(srv.chat_hits.load(Ordering::SeqCst), 2);
+}

@@ -1,0 +1,90 @@
+// Thème Neumorphisme voice2Notes — déclinaison Sombre, douce et aérée.
+@use 'dot-stash/scss/engine' with (
+  $colors: (
+    primary: (
+      darker: #5b6fe6,
+      dark: #6c80f5,
+      base: #8195ff,
+      light: rgb(129 149 255 / 16%),
+    ),
+    secondary: (
+      darker: #151923,
+      dark: #202736,
+      base: #334155,
+      light: #94a3b8,
+    ),
+    gray: (
+      white: #1e2430,
+      lightest: #1e2430,
+      lighter: #242b3a,
+      light: #2d3648,
+      base: #445069,
+      dark: #94a3b8,
+      darker: #cbd5e1,
+      darkest: #e8eef7,
+      black: #ffffff,
+    ),
+    status: (
+      success: #22c58b,
+      warning: #f5a623,
+      error: #f27474,
+      info: #8195ff,
+      busy: #8b9bb4,
+      disabled: #4c5870,
+      discount: #f27474,
+      new: #38bdf8,
+    ),
+    input: (
+      caret: #8195ff,
+      unchecked: #64748b,
+      checked: #8195ff,
+      disabled: #334155,
+      track: #2b3446,
+      track-disabled: #232a38,
+      knob: #e8eef7,
+      knob-checked: #ffffff,
+      knob-disabled: #64748b,
+    ),
+    shadow: (
+      base: rgb(8 11 18 / 48%),
+      strong: rgb(4 6 10 / 68%),
+    ),
+    indicator: (
+      base: #8195ff,
+      active: #9aaaff,
+    ),
+  )
+);
+
+@use 'dot-stash/scss/themes/default';
+@use './app';
+@use './neumorphism-base';
+
+:root {
+  color-scheme: dark;
+  --neu-surface: #1e2430;
+  --neu-surface-alt: #242b3a;
+  --neu-light: rgb(48 58 78 / 62%);
+  --neu-dark: rgb(10 13 20 / 68%);
+  --neu-dark-soft: rgb(10 13 20 / 50%);
+  --neu-border: rgb(255 255 255 / 6%);
+  --neu-border-soft: rgb(255 255 255 / 4%);
+  --neu-divider: rgb(255 255 255 / 7%);
+  --neu-shadow-out: 10px 10px 24px var(--neu-dark), -10px -10px 24px var(--neu-light);
+  --neu-shadow-out-sm: 5px 5px 14px var(--neu-dark-soft), -5px -5px 14px var(--neu-light);
+  --neu-shadow-in: inset 5px 5px 12px var(--neu-dark), inset -5px -5px 12px var(--neu-light);
+  --neu-shadow-in-sm: inset 3px 3px 8px var(--neu-dark-soft), inset -3px -3px 8px var(--neu-light);
+  --neu-topbar-shadow: 0 8px 24px rgb(8 11 18 / 45%);
+  --neu-rail-shadow: 8px 0 24px rgb(8 11 18 / 42%);
+  --neu-bottom-shadow: 0 -8px 24px rgb(8 11 18 / 45%);
+  --neu-accent-grad: linear-gradient(145deg, #8699ff, #6378f0);
+  --neu-accent-grad-hover: linear-gradient(145deg, #93a4ff, #5b70ea);
+  --neu-accent-shadow: 6px 6px 16px rgb(10 13 20 / 55%), -4px -4px 12px var(--neu-light);
+  --neu-accent-ring: rgb(129 149 255 / 50%);
+  --neu-accent-glow: rgb(129 149 255 / 18%);
+  --neu-danger-grad: linear-gradient(145deg, #f37676, #d95252);
+  --neu-danger-shadow: 6px 6px 16px rgb(10 13 20 / 55%), -4px -4px 12px var(--neu-light);
+  --neu-toaster-bg: #2a3346;
+}
+
+@include engine.ds-icon-tokens();

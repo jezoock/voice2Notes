@@ -170,8 +170,9 @@ impl FreeLlmRouter {
         self.breaker.is_open()
     }
 
-    /// Retourne la chaîne ordonnée des cibles de secours (serveur backup + sources externes actives).
-    fn fallback_targets(&self) -> Vec<(FreeLlmInstanceConfig, Option<String>)> {
+    /// Retourne la chaîne ordonnée des cibles de secours (serveur backup + sources externes actives)
+    /// avec la liste ordonnée des modèles à essayer sur chacune.
+    fn fallback_targets(&self) -> Vec<(FreeLlmInstanceConfig, Option<String>, Vec<String>)> {
         let mut targets = Vec::new();
         if let Some(backup) = self
             .config
@@ -179,7 +180,7 @@ impl FreeLlmRouter {
             .as_ref()
             .filter(|b| b.enabled && !b.base_url.trim().is_empty())
         {
-            targets.push((backup.clone(), None));
+            targets.push((backup.clone(), None, Vec::new()));
         }
         for ext in &self.config.external_sources {
             if ext.enabled && !ext.base_url.trim().is_empty() {
@@ -189,7 +190,13 @@ impl FreeLlmRouter {
                     .map(str::trim)
                     .filter(|m| !m.is_empty())
                     .map(ToString::to_string);
-                targets.push((ext.to_instance_config(), override_model));
+                let preferred: Vec<String> = ext
+                    .preferred_models
+                    .iter()
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty())
+                    .collect();
+                targets.push((ext.to_instance_config(), override_model, preferred));
             }
         }
         targets
@@ -204,6 +211,7 @@ impl FreeLlmRouter {
                 competent_ready: false,
                 total_ready_models: 0,
                 competent_ready_models: Vec::new(),
+                available_models: Vec::new(),
                 error: Some("instance désactivée ou URL vide".to_string()),
             };
         }
@@ -232,6 +240,7 @@ impl FreeLlmRouter {
                     competent_ready: false,
                     total_ready_models: 0,
                     competent_ready_models: Vec::new(),
+                    available_models: Vec::new(),
                     error: Some(err.to_string()),
                 };
             }
@@ -253,6 +262,7 @@ impl FreeLlmRouter {
                 competent_ready: false,
                 total_ready_models: 0,
                 competent_ready_models: Vec::new(),
+                available_models: Vec::new(),
                 error: Some(format!("HTTP {status}")),
             };
         }
@@ -267,11 +277,36 @@ impl FreeLlmRouter {
                 let competent =
                     filter_competent_ready_models(&catalog.data, &self.config.competency);
                 let competent_ready = competent.len() >= self.config.competency.min_ready_models;
+                let mut available_models = Vec::new();
+                for entry in catalog
+                    .data
+                    .iter()
+                    .filter(|m| is_virtual_router_alias(&m.id))
+                {
+                    if !available_models.contains(&entry.id) {
+                        available_models.push(entry.id.clone());
+                    }
+                }
+                for entry in catalog
+                    .data
+                    .iter()
+                    .filter(|m| !is_virtual_router_alias(&m.id) && is_model_ready(m))
+                {
+                    if !available_models.contains(&entry.id) {
+                        available_models.push(entry.id.clone());
+                    }
+                }
+                for entry in &catalog.data {
+                    if !available_models.contains(&entry.id) {
+                        available_models.push(entry.id.clone());
+                    }
+                }
                 InstanceDiagnostic {
                     reachable: true,
                     competent_ready,
                     total_ready_models: total_ready,
                     competent_ready_models: competent,
+                    available_models,
                     error: None,
                 }
             }
@@ -280,6 +315,7 @@ impl FreeLlmRouter {
                 competent_ready: false,
                 total_ready_models: 0,
                 competent_ready_models: Vec::new(),
+                available_models: Vec::new(),
                 error: Some(format!("réponse /v1/models invalide : {err}")),
             },
         }
@@ -318,7 +354,7 @@ impl FreeLlmRouter {
             return RouterAvailability::PrimaryLocalReady;
         }
 
-        for (target, _) in self.fallback_targets() {
+        for (target, _, _) in self.fallback_targets() {
             if self.probe_instance(&target).await.competent_ready {
                 return RouterAvailability::BackupServerActive;
             }
@@ -329,21 +365,33 @@ impl FreeLlmRouter {
 
     /// Retourne la chaîne ordonnée de toutes les sources actives (compatibilité
     /// legacy `primary_local` / `backup_server` puis `external_sources` dans l'ordre).
-    fn ordered_chain(&self) -> Vec<(FreeLlmInstanceConfig, EndpointSource, Option<String>)> {
+    fn ordered_chain(
+        &self,
+    ) -> Vec<(
+        FreeLlmInstanceConfig,
+        EndpointSource,
+        Option<String>,
+        Vec<String>,
+    )> {
         let mut chain = Vec::new();
         let primary = &self.config.primary_local;
         if primary.enabled && !primary.base_url.trim().is_empty() {
-            chain.push((primary.clone(), EndpointSource::PrimaryLocal, None));
+            chain.push((
+                primary.clone(),
+                EndpointSource::PrimaryLocal,
+                None,
+                Vec::new(),
+            ));
         }
-        for (target, ov) in self.fallback_targets() {
-            chain.push((target, EndpointSource::BackupServer, ov));
+        for (target, ov, prefs) in self.fallback_targets() {
+            chain.push((target, EndpointSource::BackupServer, ov, prefs));
         }
         chain
     }
 
     /// Exécute une complétion chat en essayant chaque source dans l'ordre défini par
-    /// l'utilisateur ; toute erreur (réseau, HTTP, réponse invalide) bascule sur la
-    /// source suivante jusqu'à épuisement.
+    /// l'utilisateur (et, pour chaque source, ses modèles préférés dans l'ordre) ; toute
+    /// erreur (réseau, HTTP, réponse invalide) bascule sur le modèle ou la source suivante.
     pub async fn chat_completions(
         &self,
         request: &ChatCompletionRequest,
@@ -357,38 +405,46 @@ impl FreeLlmRouter {
 
         let mut errors: Vec<String> = Vec::new();
         let mut failed_before = false;
-        for (target, source, model_override) in chain {
-            let effective_req;
-            let req_ref = if let Some(overridden) = model_override {
-                let mut cloned = request.clone();
-                cloned.model = overridden;
-                effective_req = cloned;
-                &effective_req
+        for (target, source, model_override, preferred_models) in chain {
+            let models_to_try: Vec<Option<String>> = if !preferred_models.is_empty() {
+                preferred_models.into_iter().map(Some).collect()
             } else {
-                request
+                vec![model_override]
             };
-            match self.send_chat(&target, source, req_ref).await {
-                Ok(result) => {
-                    if failed_before {
-                        if let Some(store) = &self.usage_store {
-                            store.record_failover();
+
+            for chosen_model in models_to_try {
+                let effective_req;
+                let req_ref = if let Some(overridden) = chosen_model {
+                    let mut cloned = request.clone();
+                    cloned.model = overridden;
+                    effective_req = cloned;
+                    &effective_req
+                } else {
+                    request
+                };
+                match self.send_chat(&target, source, req_ref).await {
+                    Ok(result) => {
+                        if failed_before {
+                            if let Some(store) = &self.usage_store {
+                                store.record_failover();
+                            }
                         }
+                        self.record_chat_ok(&result, &req_ref.model);
+                        return Ok(result);
                     }
-                    self.record_chat_ok(&result, &req_ref.model);
-                    return Ok(result);
-                }
-                Err(err) => {
-                    if let Some(store) = &self.usage_store {
-                        let quota = matches!(
-                            &err,
-                            LlmError::UpstreamHttp { status, body, .. }
-                                if *status == 429 || body.to_lowercase().contains("quota")
-                        );
-                        store.record_error(source, &req_ref.model, quota);
+                    Err(err) => {
+                        if let Some(store) = &self.usage_store {
+                            let quota = matches!(
+                                &err,
+                                LlmError::UpstreamHttp { status, body, .. }
+                                    if *status == 429 || body.to_lowercase().contains("quota")
+                            );
+                            store.record_error(source, &req_ref.model, quota);
+                        }
+                        tracing::warn!(%err, url = %target.base_url, model = %req_ref.model, "modèle/source IA en échec, bascule");
+                        errors.push(format!("{} [{}] : {err}", target.base_url, req_ref.model));
+                        failed_before = true;
                     }
-                    tracing::warn!(%err, url = %target.base_url, "source IA en échec, bascule vers la suivante");
-                    errors.push(format!("{} : {err}", target.base_url));
-                    failed_before = true;
                 }
             }
         }
@@ -412,7 +468,7 @@ impl FreeLlmRouter {
         let mut errors: Vec<String> = Vec::new();
         let mut failed_before = false;
 
-        for (target, source, _) in chain {
+        for (target, source, _, _) in chain {
             match self.send_transcription(&target, source, request).await {
                 Ok(resp) => {
                     if let Some(store) = &self.usage_store {
@@ -459,7 +515,7 @@ impl FreeLlmRouter {
         let mut errors: Vec<String> = Vec::new();
         let mut failed_before = false;
 
-        for (target, source, _) in chain {
+        for (target, source, _, _) in chain {
             match self.send_embeddings(&target, source, request).await {
                 Ok(resp) => {
                     if let Some(store) = &self.usage_store {
@@ -501,7 +557,7 @@ impl FreeLlmRouter {
         let mut errors: Vec<String> = Vec::new();
         let mut failed_before = false;
 
-        for (target, source, _) in chain {
+        for (target, source, _, _) in chain {
             match self.send_tts(&target, source, request).await {
                 Ok(resp) => {
                     if let Some(store) = &self.usage_store {

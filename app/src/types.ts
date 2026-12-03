@@ -29,6 +29,7 @@ export interface ExternalLlmSource {
   base_url: string;
   api_key: string;
   model_override?: string | null;
+  preferred_models?: string[];
   enabled: boolean;
   timeout_ms: number;
 }
@@ -44,6 +45,7 @@ export interface FailoverRouterConfig {
 export interface VoiceCommandConfig {
   wake_word: string;
   language: string;
+  use_llm_transcription?: boolean;
 }
 
 export interface AgentConfig {
@@ -88,6 +90,7 @@ export interface SyncConfig {
 
 export interface DesktopSettings {
   minimize_to_tray: boolean;
+  dictaphone_shortcut?: string;
 }
 
 export interface AppConfig {
@@ -105,6 +108,8 @@ export interface AppStatus {
   platform: string;
   vault_path: string;
   llm_status: RouterAvailability;
+  llm_enabled_sources?: number;
+  llm_ready_sources?: number;
   sync_mode: string;
   inbox_count: number;
   pending_proposals_count: number;
@@ -115,6 +120,7 @@ export interface InstanceDiagnostic {
   competent_ready: boolean;
   total_ready_models: number;
   competent_ready_models: string[];
+  available_models?: string[];
   error: string | null;
 }
 

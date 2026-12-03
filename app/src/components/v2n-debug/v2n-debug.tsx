@@ -10,7 +10,7 @@ import {
 type DebugFilter = 'all' | 'console' | 'api';
 
 /**
- * Fenêtre de debug : console JS capturée + appels API (invoke Tauri).
+ * Fenêtre de debug plein écran : console JS capturée + appels API (invoke Tauri).
  * Ouverte/fermée via `<ds-trigger target="#v2n-debug" action="toggle">`.
  */
 @Component({
@@ -79,33 +79,49 @@ export class V2nDebug {
           this.shown = false;
         }}
       >
-        <ds-title slot="title" block>
-          <h2>Debug</h2>
-        </ds-title>
-        <div class="v2n-stack v2n-debug">
-          <div class="v2n-actions-row">
-            {filters.map(([key, label]) => (
+        <div class="v2n-debug">
+          <div class="v2n-debug__header">
+            <div class="v2n-debug__title-group">
+              <ds-title block>
+                <h2>Debug</h2>
+              </ds-title>
+              <span class="v2n-muted">{visible.length} entrée(s)</span>
+            </div>
+
+            <div class="v2n-debug__toolbar">
+              <div class="v2n-actions-row">
+                {filters.map(([key, label]) => (
+                  <ds-trigger
+                    key={key}
+                    target="#v2n-debug"
+                    action={`setFilter:${JSON.stringify([key])}`}
+                    type="button"
+                    mods={this.filter === key ? 'sm,stl-1' : 'sm,stl-3'}
+                  >
+                    {label}
+                  </ds-trigger>
+                ))}
+                <ds-trigger target="#v2n-debug" action="clear" type="button" mods="sm,stl-3">
+                  <ds-icon type="trash"></ds-icon>
+                  <span>Vider</span>
+                </ds-trigger>
+              </div>
               <ds-trigger
-                key={key}
                 target="#v2n-debug"
-                action={`setFilter:${JSON.stringify([key])}`}
+                action="close"
                 type="button"
-                mods={this.filter === key ? 'xs,stl-1' : 'xs,stl-3'}
+                mods="sm,stl-3"
+                label="Fermer la fenêtre de debug"
+                class="v2n-debug__close"
               >
-                {label}
+                <ds-icon type="cancel"></ds-icon>
               </ds-trigger>
-            ))}
-            <ds-trigger target="#v2n-debug" action="clear" type="button" mods="xs,stl-3">
-              <ds-icon type="trash"></ds-icon>
-              <span>Vider</span>
-            </ds-trigger>
-            <ds-trigger target="#v2n-debug" action="close" type="button" mods="xs,stl-2">
-              <span>Fermer</span>
-            </ds-trigger>
+            </div>
           </div>
+
           <div class="v2n-debug__log" role="log" aria-live="off">
             {visible.length === 0 ? (
-              <p class="v2n-muted">Aucune entrée.</p>
+              <p class="v2n-muted">Aucune entrée enregistrée.</p>
             ) : (
               visible.map((e) => (
                 <div class={`v2n-debug__row v2n-debug__row--${e.level}`} key={e.id}>

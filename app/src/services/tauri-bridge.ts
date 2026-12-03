@@ -92,13 +92,17 @@ const demoConfig: AppConfig = {
     },
     primary_cooldown_secs: 60,
   },
-  voice: { wake_word: 'Application', language: 'fr' },
+  voice: { wake_word: 'Application', language: 'fr', use_llm_transcription: false },
   agent: { model: 'auto:smart', max_tool_turns: 5, temperature: 0.2 },
   sync: {
     primary_mode: 'git_remote',
     git_remote: null,
     backup_targets: [],
     wifi_only: false,
+  },
+  desktop: {
+    minimize_to_tray: true,
+    dictaphone_shortcut: 'Ctrl+Shift+Space',
   },
 };
 
@@ -164,7 +168,9 @@ export async function getAppStatus(): Promise<AppStatus> {
     version: '0.1.0-preview',
     platform: 'web-preview',
     vault_path: demoConfig.vault_path,
-    llm_status: 'primary_local_ready',
+    llm_status: 'offline_or_exhausted',
+    llm_enabled_sources: (demoConfig.llm.external_sources ?? []).filter((x) => x.enabled).length,
+    llm_ready_sources: 0,
     sync_mode: demoConfig.sync.primary_mode,
     inbox_count: inboxCount,
     pending_proposals_count: demoProposals.length,
@@ -884,20 +890,24 @@ export async function processCapturedRecordingWithAi(
   audioFilePath: string | null,
   mimeType: string | null,
   rawTranscript: string | null,
+  cleanText = true,
+  classifyTheme = true,
 ): Promise<AiCleanedCapture> {
   if (isTauriRuntime()) {
     return invoke<AiCleanedCapture>('process_captured_recording_with_ai', {
       audioFilePath,
       mimeType,
       rawTranscript,
+      cleanText,
+      classifyTheme,
     });
   }
   const text = rawTranscript?.trim() || 'Transcription de démonstration générée depuis l’audio.';
   return {
     raw_transcript: text,
-    cleaned_markdown: `# Note vocale nettoyée\n\n- ${text}`,
-    suggested_title: 'Note vocale nettoyée',
-    suggested_theme: 'Theme-A',
+    cleaned_markdown: cleanText ? `# Note nettoyée\n\n- ${text}` : text,
+    suggested_title: cleanText ? 'Note nettoyée IA' : '',
+    suggested_theme: classifyTheme ? 'Theme-A' : null,
     suggested_tags: ['voix'],
     endpoint_used: 'primary_local',
     model_used: 'demo/gemini-2.5-flash',

@@ -20,6 +20,8 @@ pub struct AppStatus {
     pub platform: String,
     pub vault_path: String,
     pub llm_status: RouterAvailability,
+    pub llm_enabled_sources: usize,
+    pub llm_ready_sources: usize,
     pub sync_mode: String,
     pub inbox_count: usize,
     pub pending_proposals_count: usize,
@@ -71,19 +73,54 @@ pub async fn get_app_status(state: State<'_, AppState>) -> Result<AppStatus, Str
         .expect("proposals mutex")
         .len();
 
-    let llm_status = match state.build_router() {
+    let (llm_status, llm_enabled_sources, llm_ready_sources) = match state.build_router() {
         Ok(router) => {
-            let probe = router.probe_external_sources().await;
-            if probe
+            let enabled_ext_ids: std::collections::HashSet<&str> = cfg
+                .llm
+                .external_sources
                 .iter()
-                .any(|e| e.diagnostic.reachable && e.diagnostic.error.is_none())
+                .filter(|s| s.enabled && !s.base_url.trim().is_empty())
+                .map(|s| s.id.as_str())
+                .collect();
+            let probe = router.probe_external_sources().await;
+            let mut enabled_count = enabled_ext_ids.len();
+            let mut ready_count = probe
+                .iter()
+                .filter(|e| {
+                    enabled_ext_ids.contains(e.id.as_str())
+                        && e.diagnostic.reachable
+                        && e.diagnostic.error.is_none()
+                })
+                .count();
+
+            if cfg.llm.primary_local.enabled && !cfg.llm.primary_local.base_url.trim().is_empty() {
+                enabled_count += 1;
+                let diag = router.probe_instance(&cfg.llm.primary_local).await;
+                if diag.reachable && diag.error.is_none() {
+                    ready_count += 1;
+                }
+            }
+            if let Some(backup) = cfg
+                .llm
+                .backup_server
+                .as_ref()
+                .filter(|b| b.enabled && !b.base_url.trim().is_empty())
             {
+                enabled_count += 1;
+                let diag = router.probe_instance(backup).await;
+                if diag.reachable && diag.error.is_none() {
+                    ready_count += 1;
+                }
+            }
+
+            let status = if ready_count > 0 {
                 RouterAvailability::BackupServerActive
             } else {
-                router.current_availability().await
-            }
+                RouterAvailability::OfflineOrExhausted
+            };
+            (status, enabled_count, ready_count)
         }
-        Err(_) => RouterAvailability::OfflineOrExhausted,
+        Err(_) => (RouterAvailability::OfflineOrExhausted, 0, 0),
     };
 
     let sync_mode = serde_json::to_value(cfg.sync.primary_mode)
@@ -96,6 +133,8 @@ pub async fn get_app_status(state: State<'_, AppState>) -> Result<AppStatus, Str
         platform: std::env::consts::OS.to_string(),
         vault_path: cfg.vault_path,
         llm_status,
+        llm_enabled_sources,
+        llm_ready_sources,
         sync_mode,
         inbox_count,
         pending_proposals_count,
@@ -108,7 +147,13 @@ pub fn get_config(state: State<'_, AppState>) -> AppConfig {
 }
 
 #[tauri::command]
-pub fn save_config(state: State<'_, AppState>, config: AppConfig) -> Result<AppConfig, String> {
+pub fn save_config(
+    #[allow(unused_variables)] app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    config: AppConfig,
+) -> Result<AppConfig, String> {
+    #[cfg(desktop)]
+    crate::apply_dictaphone_shortcut(&app, &config.desktop.dictaphone_shortcut)?;
     state.update_config(config)
 }
 
@@ -222,7 +267,7 @@ pub async fn finish_and_organize_with_audio(
     }
 
     if let Some(audio_path) = audio_file_path.as_deref() {
-        if use_high_accuracy_stt {
+        if use_high_accuracy_stt && cfg.voice.use_llm_transcription {
             if let Ok(bytes) = std::fs::read(audio_path) {
                 if !bytes.is_empty() {
                     let (filename, mime) = infer_audio_meta(audio_path, None);
@@ -881,34 +926,40 @@ pub async fn process_captured_recording_with_ai(
     audio_file_path: Option<String>,
     mime_type: Option<String>,
     raw_transcript: Option<String>,
+    clean_text: Option<bool>,
+    classify_theme: Option<bool>,
 ) -> Result<AiCleanedCapture, String> {
     let cfg = state.current_config();
     let vault = state.open_vault()?;
     let router = state.build_router()?;
+    let do_clean = clean_text.unwrap_or(true);
+    let do_classify = classify_theme.unwrap_or(true);
 
     let mut transcript = raw_transcript.unwrap_or_default().trim().to_string();
 
-    if let Some(audio_path) = audio_file_path.as_deref().filter(|p| !p.trim().is_empty()) {
-        let bytes = std::fs::read(audio_path)
-            .map_err(|e| format!("lecture du fichier audio impossible : {e}"))?;
-        if !bytes.is_empty() {
-            let (filename, resolved_mime) = infer_audio_meta(audio_path, mime_type.as_deref());
-            let mut stt_req = voice2notes_llm_client::AudioTranscriptionRequest::new(
-                bytes,
-                filename,
-                resolved_mime,
-            );
-            stt_req.language = Some(cfg.voice.language.clone());
-            match router.transcribe_audio(&stt_req).await {
-                Ok(stt_resp) if !stt_resp.text.trim().is_empty() => {
-                    transcript = stt_resp.text.trim().to_string();
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    if transcript.is_empty() {
-                        return Err(format!(
-                            "Transcription audio impossible ({err}). Vérifie FreeLLMAPI dans Paramètres ou choisis « Juste stocker »."
-                        ));
+    if cfg.voice.use_llm_transcription {
+        if let Some(audio_path) = audio_file_path.as_deref().filter(|p| !p.trim().is_empty()) {
+            let bytes = std::fs::read(audio_path)
+                .map_err(|e| format!("lecture du fichier audio impossible : {e}"))?;
+            if !bytes.is_empty() {
+                let (filename, resolved_mime) = infer_audio_meta(audio_path, mime_type.as_deref());
+                let mut stt_req = voice2notes_llm_client::AudioTranscriptionRequest::new(
+                    bytes,
+                    filename,
+                    resolved_mime,
+                );
+                stt_req.language = Some(cfg.voice.language.clone());
+                match router.transcribe_audio(&stt_req).await {
+                    Ok(stt_resp) if !stt_resp.text.trim().is_empty() => {
+                        transcript = stt_resp.text.trim().to_string();
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        if transcript.is_empty() {
+                            return Err(format!(
+                                "Transcription Whisper impossible ({err}). Vérifie tes sources IA dans Paramètres › Sources."
+                            ));
+                        }
                     }
                 }
             }
@@ -916,10 +967,13 @@ pub async fn process_captured_recording_with_ai(
     }
 
     if transcript.is_empty() {
-        return Err(
-            "Aucun texte ni parole détectée dans l'enregistrement. Tu peux le stocker brut dans un thème."
-                .to_string(),
-        );
+        return Err(if cfg.voice.use_llm_transcription {
+            "Aucun texte ni parole détectée dans l'enregistrement. Tu peux saisir le texte ou stocker l'audio brut."
+                .to_string()
+        } else {
+            "Aucune transcription locale captée pour cet audio. Active « Transcription via LLM (Whisper) » dans Paramètres › Apparence & Voix, ou saisis le texte manuellement."
+                .to_string()
+        });
     }
 
     let existing_themes: Vec<String> = vault
@@ -941,15 +995,32 @@ pub async fn process_captured_recording_with_ai(
         existing_themes.join(", ")
     };
 
-    let system_prompt = format!(
-        "Tu es un assistant de prise de notes en français pour voice2Notes.\n\
-         Nettoie la transcription vocale brute suivante : supprime les hésitations, répétitions et tics de langage, \
-         corrige la ponctuation, structure la note clairement en Markdown (titre, paragraphes, puces et cases `- [ ]` pour les actions).\n\
-         Thèmes existants dans le vault : {themes_str}\n\
-         Choisis le thème existant le plus pertinent, ou propose un nouveau nom de thème court et propre (sans slash).\n\
-         Réponds UNIQUEMENT par un objet JSON valide avec ces champs exacts :\n\
-         {{\"title\":\"...\",\"theme\":\"...\",\"tags\":[\"tag1\",\"tag2\"],\"cleaned_markdown\":\"...\"}}"
-    );
+    let system_prompt = if do_clean {
+        format!(
+            "Tu es un assistant de prise de notes en français pour voice2Notes.\n\
+             Nettoie et affine la transcription/note suivante : supprime tous les mots parasites, hésitations (euh, bah, du coup, en fait…), répétitions et tics de langage, \
+             corrige la ponctuation et l'orthographe, structure clairement en Markdown (paragraphes, puces et cases `- [ ]` pour les actions).\n\
+             Génère obligatoirement un titre court, précis et informatif (`title`) résumant le sujet de la note.\n\
+             Thèmes existants dans le vault : {themes_str}\n\
+             {theme_instruction}\n\
+             Réponds UNIQUEMENT par un objet JSON valide avec ces champs exacts :\n\
+             {{\"title\":\"...\",\"theme\":\"...\",\"tags\":[\"tag1\",\"tag2\"],\"cleaned_markdown\":\"...\"}}",
+            theme_instruction = if do_classify {
+                "Choisis impérativement le thème existant le plus pertinent (nom exact), ou propose un nouveau nom de thème court (sans slash)."
+            } else {
+                "Laisse le champ `theme` vide si aucun thème n'est évident."
+            }
+        )
+    } else {
+        format!(
+            "Tu es un assistant de classement de notes en français pour voice2Notes.\n\
+             Ne réécris pas le texte : analyse simplement son sujet et choisis le meilleur thème de destination.\n\
+             Thèmes existants dans le vault : {themes_str}\n\
+             Choisis impérativement le thème existant le plus pertinent (nom exact), ou propose un nouveau nom de thème court (sans slash).\n\
+             Réponds UNIQUEMENT par un objet JSON valide avec ces champs exacts :\n\
+             {{\"title\":\"\",\"theme\":\"...\",\"tags\":[\"tag1\",\"tag2\"],\"cleaned_markdown\":\"\"}}"
+        )
+    };
 
     let req = voice2notes_llm_client::ChatCompletionRequest::new(
         cfg.agent.model.clone(),
@@ -981,11 +1052,23 @@ pub async fn process_captured_recording_with_ai(
         .or(routed.routed_via.clone())
         .unwrap_or(cfg.agent.model);
 
+    let final_markdown = if do_clean {
+        parsed.cleaned_markdown
+    } else {
+        transcript.clone()
+    };
+    let final_title = if do_clean {
+        parsed.title
+    } else {
+        String::new()
+    };
+    let final_theme = if do_classify { parsed.theme } else { None };
+
     Ok(AiCleanedCapture {
         raw_transcript: transcript,
-        cleaned_markdown: parsed.cleaned_markdown,
-        suggested_title: parsed.title,
-        suggested_theme: parsed.theme,
+        cleaned_markdown: final_markdown,
+        suggested_title: final_title,
+        suggested_theme: final_theme,
         suggested_tags: parsed.tags,
         endpoint_used: routed.source,
         model_used,

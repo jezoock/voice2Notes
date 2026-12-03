@@ -8,6 +8,11 @@ pub struct VoiceCommandConfig {
     pub wake_word: String,
     /// Langue principale (ex. `"fr"`).
     pub language: String,
+    /// Si `true`, utilise un LLM (Whisper via la source IA) pour transcrire l'audio.
+    /// Sinon (`false` par défaut), utilise la transcription locale et réserve le LLM
+    /// au nettoyage/affinage du texte.
+    #[serde(default)]
+    pub use_llm_transcription: bool,
 }
 
 impl Default for VoiceCommandConfig {
@@ -15,6 +20,7 @@ impl Default for VoiceCommandConfig {
         Self {
             wake_word: "Application".to_string(),
             language: "fr".to_string(),
+            use_llm_transcription: false,
         }
     }
 }
