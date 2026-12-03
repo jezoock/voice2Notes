@@ -1268,6 +1268,8 @@ pub async fn process_vault_audio_with_ai(
         Some(abs.to_string_lossy().to_string()),
         Some(mime_type),
         None,
+        Some(true),
+        Some(true),
     )
     .await
 }
