@@ -19,16 +19,120 @@ fn focus_main_window(app: &tauri::AppHandle) {
 }
 
 #[cfg(desktop)]
+fn parse_desktop_shortcut(raw: &str) -> Result<tauri_plugin_global_shortcut::Shortcut, String> {
+    use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("raccourci vide".to_string());
+    }
+    let mut mods = Modifiers::empty();
+    let mut key_code: Option<Code> = None;
+
+    for part in trimmed.split('+').map(str::trim).filter(|p| !p.is_empty()) {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => mods |= Modifiers::CONTROL,
+            "shift" | "maj" => mods |= Modifiers::SHIFT,
+            "alt" | "option" => mods |= Modifiers::ALT,
+            "super" | "meta" | "cmd" | "win" => mods |= Modifiers::SUPER,
+            other => {
+                let code = match other {
+                    "space" | "espace" => Code::Space,
+                    "enter" | "return" => Code::Enter,
+                    "tab" => Code::Tab,
+                    "escape" | "esc" => Code::Escape,
+                    "a" => Code::KeyA,
+                    "b" => Code::KeyB,
+                    "c" => Code::KeyC,
+                    "d" => Code::KeyD,
+                    "e" => Code::KeyE,
+                    "f" => Code::KeyF,
+                    "g" => Code::KeyG,
+                    "h" => Code::KeyH,
+                    "i" => Code::KeyI,
+                    "j" => Code::KeyJ,
+                    "k" => Code::KeyK,
+                    "l" => Code::KeyL,
+                    "m" => Code::KeyM,
+                    "n" => Code::KeyN,
+                    "o" => Code::KeyO,
+                    "p" => Code::KeyP,
+                    "q" => Code::KeyQ,
+                    "r" => Code::KeyR,
+                    "s" => Code::KeyS,
+                    "t" => Code::KeyT,
+                    "u" => Code::KeyU,
+                    "v" => Code::KeyV,
+                    "w" => Code::KeyW,
+                    "x" => Code::KeyX,
+                    "y" => Code::KeyY,
+                    "z" => Code::KeyZ,
+                    "0" => Code::Digit0,
+                    "1" => Code::Digit1,
+                    "2" => Code::Digit2,
+                    "3" => Code::Digit3,
+                    "4" => Code::Digit4,
+                    "5" => Code::Digit5,
+                    "6" => Code::Digit6,
+                    "7" => Code::Digit7,
+                    "8" => Code::Digit8,
+                    "9" => Code::Digit9,
+                    "f1" => Code::F1,
+                    "f2" => Code::F2,
+                    "f3" => Code::F3,
+                    "f4" => Code::F4,
+                    "f5" => Code::F5,
+                    "f6" => Code::F6,
+                    "f7" => Code::F7,
+                    "f8" => Code::F8,
+                    "f9" => Code::F9,
+                    "f10" => Code::F10,
+                    "f11" => Code::F11,
+                    "f12" => Code::F12,
+                    _ => return Err(format!("touche non supportée dans le raccourci : {part}")),
+                };
+                key_code = Some(code);
+            }
+        }
+    }
+
+    let code = key_code.ok_or_else(|| "aucune touche principale dans le raccourci".to_string())?;
+    let opt_mods = if mods.is_empty() { None } else { Some(mods) };
+    Ok(Shortcut::new(opt_mods, code))
+}
+
+#[cfg(desktop)]
+pub fn apply_dictaphone_shortcut(app: &tauri::AppHandle, raw: &str) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
+    let _ = app.global_shortcut().unregister_all();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let shortcut = parse_desktop_shortcut(trimmed)?;
+    if let Err(err) = app.global_shortcut().register(shortcut) {
+        eprintln!("raccourci global « {trimmed} » non enregistré par l'OS : {err}");
+    }
+    Ok(())
+}
+
+#[cfg(desktop)]
 fn setup_desktop_tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
     let show_item =
         MenuItem::with_id(app, "tray_show", "Afficher voice2Notes", true, None::<&str>)?;
+    let shortcut_label = app
+        .try_state::<AppState>()
+        .map(|st| st.current_config().desktop.dictaphone_shortcut)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(state::default_dictaphone_shortcut);
     let record_item = MenuItem::with_id(
         app,
         "tray_toggle_record",
-        "Démarrer / Arrêter la dictée (Ctrl+Shift+Espace)",
+        format!("Démarrer / Arrêter la dictée ({shortcut_label})"),
         true,
         None::<&str>,
     )?;
@@ -90,16 +194,12 @@ pub fn run() {
 
     #[cfg(desktop)]
     {
-        use tauri_plugin_global_shortcut::{
-            Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
-        };
+        use tauri_plugin_global_shortcut::ShortcutState;
 
-        let toggle_shortcut =
-            Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Space);
         builder = builder.plugin(tauri_plugin_dialog::init()).plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(move |app, shortcut, event| {
-                    if shortcut == &toggle_shortcut && event.state() == ShortcutState::Pressed {
+                .with_handler(move |app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
                         focus_main_window(app);
                         let _ = app.emit("voice2notes://toggle-dictation", ());
                     }
@@ -107,7 +207,6 @@ pub fn run() {
                 .build(),
         );
 
-        let reg_shortcut = toggle_shortcut;
         builder = builder
             .setup(move |app| {
                 let data_dir = app
@@ -115,10 +214,9 @@ pub fn run() {
                     .app_data_dir()
                     .map_err(|e| format!("impossible de résoudre app_data_dir : {e}"))?;
                 let app_state = AppState::load_or_init(&data_dir)?;
+                let shortcut_cfg = app_state.current_config().desktop.dictaphone_shortcut;
                 app.manage(app_state);
-                // Enregistre le raccourci global Ctrl+Shift+Space sans faire échouer le démarrage
-                // si le gestionnaire de fenêtres (ex. Wayland headless) le refuse.
-                let _ = app.global_shortcut().register(reg_shortcut);
+                let _ = apply_dictaphone_shortcut(app.handle(), &shortcut_cfg);
                 if let Err(err) = setup_desktop_tray(app) {
                     eprintln!("tray icon indisponible : {err}");
                 }

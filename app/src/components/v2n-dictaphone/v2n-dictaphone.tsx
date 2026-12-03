@@ -31,7 +31,6 @@ import {
   confirmAction,
   consumePendingAudioToTranscribe,
   getStoreState,
-  isAiOffline,
   notifyVaultMutated,
   openNoteInExplorer,
   refreshLlmUsage,
@@ -71,7 +70,11 @@ interface CapturedDraft {
   selectedTheme: string;
   newThemeName: string;
   tags: string[];
-  mode: 'choose' | 'raw' | 'ai_cleaned';
+  optStore: boolean;
+  optCleanAi: boolean;
+  optClassifyAi: boolean;
+  aiCleanedDone: boolean;
+  aiClassifiedDone: boolean;
   keepAudioFile: boolean;
   processingAi: boolean;
   saving: boolean;
@@ -137,6 +140,7 @@ export class V2nDictaphone {
 
   private recorder = new DesktopAudioRecorder();
   private usingNativeRecorder = false;
+  private webSpeech: { stop?: () => void } | null = null;
   private nativeListeners: PluginListener[] = [];
   private recordingStartedAt = 0;
   private timerId: number | null = null;
@@ -326,7 +330,11 @@ export class V2nDictaphone {
       selectedTheme: themes[0] ?? '__new__',
       newThemeName: '',
       tags: [],
-      mode: 'ai_cleaned',
+      optStore: true,
+      optCleanAi: true,
+      optClassifyAi: true,
+      aiCleanedDone: false,
+      aiClassifiedDone: false,
       keepAudioFile: true,
       processingAi: false,
       saving: false,
@@ -377,7 +385,11 @@ export class V2nDictaphone {
       selectedTheme,
       newThemeName,
       tags: [],
-      mode: 'choose',
+      optStore: true,
+      optCleanAi: false,
+      optClassifyAi: false,
+      aiCleanedDone: false,
+      aiClassifiedDone: false,
       keepAudioFile: Boolean(opts.audioFilePath),
       processingAi: false,
       saving: false,
@@ -418,7 +430,11 @@ export class V2nDictaphone {
       selectedTheme,
       newThemeName,
       tags: [],
-      mode: 'choose',
+      optStore: true,
+      optCleanAi: false,
+      optClassifyAi: false,
+      aiCleanedDone: false,
+      aiClassifiedDone: false,
       keepAudioFile: false,
       processingAi: false,
       saving: false,
@@ -428,12 +444,61 @@ export class V2nDictaphone {
     };
   }
 
+  private startWebSpeechRecognition(lang: string): void {
+    this.stopWebSpeechRecognition();
+    const w = window as unknown as Record<string, unknown>;
+    const Ctor = (w.SpeechRecognition ?? w.webkitSpeechRecognition) as
+      | (new () => {
+          lang: string;
+          continuous: boolean;
+          interimResults: boolean;
+          onresult: ((ev: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+          onerror: (() => void) | null;
+          start: () => void;
+          stop: () => void;
+        })
+      | undefined;
+    if (!Ctor) return;
+    try {
+      const rec = new Ctor();
+      rec.lang = lang.includes('-') ? lang : lang === 'fr' ? 'fr-FR' : lang;
+      rec.continuous = true;
+      rec.interimResults = false;
+      rec.onresult = (ev) => {
+        for (let i = 0; i < ev.results.length; i += 1) {
+          const item = ev.results[i];
+          if (item?.isFinal) {
+            const text = item[0]?.transcript?.trim();
+            if (text) void this.handleFeedUtterance(text);
+          }
+        }
+      };
+      rec.onerror = () => {
+        // Ignore non-fatal browser speech errors; audio capture continues
+      };
+      rec.start();
+      this.webSpeech = rec;
+    } catch {
+      this.webSpeech = null;
+    }
+  }
+
+  private stopWebSpeechRecognition(): void {
+    try {
+      this.webSpeech?.stop?.();
+    } catch {
+      // Ignore
+    }
+    this.webSpeech = null;
+  }
+
   private async handleToggleRecord(): Promise<void> {
     if (this.isRecording) {
       if (this.stopping) return;
       this.stopping = true;
       this.isRecording = false;
       this.stopTimer();
+      this.stopWebSpeechRecognition();
 
       try {
         let audioFilePath: string | null = null;
@@ -497,12 +562,16 @@ export class V2nDictaphone {
       try {
         const lang = this.shared.config?.voice.language || 'fr';
         const wakeWord = this.shared.config?.voice.wake_word || 'Application';
-        // enableLiveStt = false : enregistrement AAC-M4A continu et silencieux (zéro bip toutes les 3s).
-        await startNativeListening(lang, wakeWord, true, false);
+        const useLlmStt = Boolean(this.shared.config?.voice.use_llm_transcription);
+        await startNativeListening(lang, wakeWord, true, !useLlmStt);
         this.usingNativeRecorder = true;
         this.isRecording = true;
         this.startTimer();
-        showToast('Enregistrement Android démarré (silencieux)');
+        showToast(
+          useLlmStt
+            ? 'Enregistrement démarré (transcription Whisper)'
+            : 'Enregistrement démarré (transcription locale)',
+        );
         return;
       } catch (err) {
         this.lastError = `Micro Android indisponible : ${String(err)}`;
@@ -513,11 +582,20 @@ export class V2nDictaphone {
 
     if (isMediaRecorderSupported()) {
       try {
+        const lang = this.shared.config?.voice.language || 'fr';
+        const useLlmStt = Boolean(this.shared.config?.voice.use_llm_transcription);
         await this.recorder.start({ onLevel: (lvl) => this.updateMeter(lvl) });
+        if (!useLlmStt) {
+          this.startWebSpeechRecognition(lang);
+        }
         this.usingNativeRecorder = false;
         this.isRecording = true;
         this.startTimer();
-        showToast('Enregistrement micro démarré');
+        showToast(
+          useLlmStt
+            ? 'Enregistrement micro démarré (Whisper)'
+            : 'Enregistrement micro démarré (transcription locale)',
+        );
         return;
       } catch (err) {
         this.lastError = formatMicrophoneError(err);
@@ -531,22 +609,29 @@ export class V2nDictaphone {
     this.session = null;
   }
 
-  private async handleCleanWithAi(): Promise<void> {
-    if (!this.captured) return;
-    this.captured = { ...this.captured, mode: 'ai_cleaned', processingAi: true, error: null };
+  private async handleCleanWithAi(overrideClean?: boolean, overrideClassify?: boolean): Promise<boolean> {
+    const cap = this.captured;
+    if (!cap) return false;
+    const doClean = overrideClean ?? cap.optCleanAi;
+    const doClassify = overrideClassify ?? cap.optClassifyAi;
+    if (!doClean && !doClassify) return true;
+
+    this.captured = { ...cap, processingAi: true, error: null };
 
     try {
       const sourceText =
-        this.captured.rawTranscript.trim() || this.captured.cleanedMarkdown.trim() || null;
+        cap.rawTranscript.trim() || cap.cleanedMarkdown.trim() || null;
       const res = await processCapturedRecordingWithAi(
-        this.captured.audioFilePath,
-        this.captured.mimeType,
+        cap.audioFilePath,
+        cap.mimeType,
         sourceText,
+        doClean,
+        doClassify,
       );
       const themes = await refreshThemes();
       let selectedTheme = this.captured.selectedTheme;
       let newThemeName = this.captured.newThemeName;
-      if (res.suggested_theme) {
+      if (doClassify && res.suggested_theme) {
         const matched = themes.find(
           (t) => t.toLowerCase() === res.suggested_theme!.toLowerCase(),
         );
@@ -558,23 +643,47 @@ export class V2nDictaphone {
           newThemeName = res.suggested_theme;
         }
       }
+      const nextTitle =
+        doClean && res.suggested_title?.trim()
+          ? res.suggested_title.trim()
+          : this.captured.title;
+      const nextMarkdown = doClean ? res.cleaned_markdown : this.captured.cleanedMarkdown || res.raw_transcript;
+
       this.captured = {
         ...this.captured,
-        rawTranscript: res.raw_transcript,
-        cleanedMarkdown: res.cleaned_markdown,
-        title: res.suggested_title || this.captured.title,
-        tags: res.suggested_tags,
+        rawTranscript: res.raw_transcript || this.captured.rawTranscript,
+        cleanedMarkdown: nextMarkdown,
+        title: nextTitle,
+        tags: res.suggested_tags?.length ? res.suggested_tags : this.captured.tags,
         selectedTheme,
         newThemeName,
+        aiCleanedDone: this.captured.aiCleanedDone || doClean,
+        aiClassifiedDone: this.captured.aiClassifiedDone || doClassify,
         aiModelUsed: res.model_used,
         aiEndpointUsed: res.endpoint_used,
         processingAi: false,
       };
       await refreshLlmUsage();
-      showToast(`Contenu nettoyé via ${res.model_used}`, 'success');
+
+      if (doClassify && !this.captured.optStore) {
+        await this.handleAutoOrganize();
+        return true;
+      }
+
+      const label =
+        doClean && doClassify
+          ? `Nettoyé et classé via ${res.model_used}`
+          : doClean
+            ? `Contenu nettoyé via ${res.model_used}`
+            : `Thème suggéré via ${res.model_used}`;
+      showToast(label, 'success');
+      return true;
     } catch (err) {
-      this.captured = { ...this.captured, processingAi: false, error: String(err) };
+      if (this.captured) {
+        this.captured = { ...this.captured, processingAi: false, error: String(err) };
+      }
       await refreshLlmUsage();
+      return false;
     }
   }
 
@@ -633,8 +742,15 @@ export class V2nDictaphone {
 
   private async handleStoreCaptured(ev?: Event): Promise<void> {
     ev?.preventDefault();
-    const cap = this.captured;
+    let cap = this.captured;
     if (!cap) return;
+    const needClean = cap.optCleanAi && !cap.aiCleanedDone;
+    const needClassify = cap.optClassifyAi && !cap.aiClassifiedDone;
+    if (needClean || needClassify) {
+      const ok = await this.handleCleanWithAi(needClean, needClassify);
+      if (!ok || !this.captured) return;
+      cap = this.captured;
+    }
     const isNew = cap.selectedTheme === '__new__' || this.shared.existingThemes.length === 0;
     const chosenTheme = isNew ? cap.newThemeName.trim() : cap.selectedTheme.trim();
     if (!chosenTheme) {
@@ -818,7 +934,7 @@ export class V2nDictaphone {
         rawTranscript: nextContent,
         cleanedMarkdown: nextContent,
         sizeBytes: new Blob([nextContent]).size,
-        mode: this.captured.mode === 'ai_cleaned' ? 'choose' : this.captured.mode,
+        aiCleanedDone: false,
       };
     }
   }
@@ -852,14 +968,33 @@ export class V2nDictaphone {
   }
 
   @Method()
-  async selectRawMode(): Promise<void> {
+  async toggleWizardOption(opt: 'store' | 'clean' | 'classify'): Promise<void> {
     if (!this.captured) return;
-    this.captured = { ...this.captured, mode: 'raw', error: null };
+    const c = this.captured;
+    if (opt === 'store') {
+      this.captured = { ...c, optStore: !c.optStore, error: null };
+    } else if (opt === 'clean') {
+      const next = !c.optCleanAi;
+      this.captured = { ...c, optCleanAi: next, aiCleanedDone: next ? c.aiCleanedDone : false, error: null };
+    } else if (opt === 'classify') {
+      const next = !c.optClassifyAi;
+      this.captured = { ...c, optClassifyAi: next, aiClassifiedDone: next ? c.aiClassifiedDone : false, error: null };
+    }
+  }
+
+  @Method()
+  async applyAiOptions(): Promise<void> {
+    await this.handleCleanWithAi();
+  }
+
+  @Method()
+  async selectRawMode(): Promise<void> {
+    await this.toggleWizardOption('store');
   }
 
   @Method()
   async cleanWithAi(): Promise<void> {
-    await this.handleCleanWithAi();
+    await this.handleCleanWithAi(true, false);
   }
 
   @Method()
@@ -1706,14 +1841,14 @@ export class V2nDictaphone {
   }
 
   private renderWizard(cap: CapturedDraft) {
-    const aiOffline = isAiOffline();
     const busy = cap.processingAi || cap.saving || this.analyzing;
     const themes = this.shared.existingThemes;
     const isNewTheme = cap.selectedTheme === '__new__' || themes.length === 0;
-    const showStorageForm = cap.mode === 'raw' || cap.mode === 'ai_cleaned';
+    const showStorageForm = cap.optStore || cap.aiCleanedDone;
     const isExisting = Boolean(cap.sourceVaultRelPath);
     const isAudio = cap.captureKind === 'audio';
     const isDoc = cap.captureKind === 'document';
+    const hasAiSelection = cap.optCleanAi || cap.optClassifyAi;
 
     const wizardHeading = isExisting
       ? 'Traiter cet enregistrement audio'
@@ -1723,29 +1858,16 @@ export class V2nDictaphone {
           ? 'Que veux-tu faire de ce document ?'
           : 'Que veux-tu faire de ce texte ?';
 
-    const rawChoiceTitle = isAudio
-      ? "1. Juste stocker l'enregistrement"
-      : isDoc
-        ? '1. Juste stocker le document'
-        : '1. Juste stocker le texte';
-
-    const rawChoiceDesc = isAudio
-      ? "Range l'audio et une note Markdown dans un thème (sans IA)."
-      : isDoc
-        ? 'Enregistre le document extrait en note Markdown dans un thème (sans IA).'
-        : 'Enregistre directement ta note Markdown dans un thème (sans IA).';
-
-    const aiChoiceTitle = isAudio
-      ? "2. Transcrire & nettoyer avec l'IA"
-      : isDoc
-        ? "2. Nettoyer & résumer avec l'IA"
-        : "2. Nettoyer & structurer avec l'IA";
-
-    const aiChoiceDesc = isAudio
-      ? 'Whisper + nettoyage Markdown + suggestion automatique du thème.'
-      : isDoc
-        ? 'Synthèse / mise en forme Markdown propre + suggestion de thème et tags.'
-        : 'Correction, structuration Markdown + suggestion automatique du thème.';
+    const aiActionLabel =
+      cap.optCleanAi && cap.optClassifyAi
+        ? cap.optStore
+          ? "Nettoyer & classer avec l'IA"
+          : "Nettoyer & envoyer vers Propositions IA"
+        : cap.optCleanAi
+          ? "Nettoyer avec l'IA"
+          : cap.optStore
+            ? "Choisir le thème avec l'IA"
+            : "Classer avec l'IA (Propositions)";
 
     return (
       <ds-block section class="v2n-card" label="Décision & traitement">
@@ -1766,10 +1888,7 @@ export class V2nDictaphone {
                 )}
                 {cap.sourceLabel && <ds-badge type="neutral">{cap.sourceLabel}</ds-badge>}
                 {cap.aiModelUsed && (
-                  <ds-badge type="success">
-                    Nettoyé via {cap.aiModelUsed} (
-                    {cap.aiEndpointUsed === 'backup_server' ? 'Externe' : 'Local'})
-                  </ds-badge>
+                  <ds-badge type="success">Traité via {cap.aiModelUsed}</ds-badge>
                 )}
               </div>
             </div>
@@ -1791,7 +1910,14 @@ export class V2nDictaphone {
 
           {cap.error && (
             <div class="v2n-stack">
-              <ds-alert dismissible type="error" heading="Traitement IA indisponible">
+              <ds-alert
+                dismissible
+                type="error"
+                heading="Traitement IA indisponible"
+                onAlertDismissed={() => {
+                  if (this.captured) this.captured = { ...this.captured, error: null };
+                }}
+              >
                 {cap.error}
               </ds-alert>
               <div class="v2n-actions-row">
@@ -1802,80 +1928,86 @@ export class V2nDictaphone {
                   mods="sm,stl-2"
                 >
                   <ds-icon type="cog"></ds-icon>
-                  <span>Configurer FreeLLMAPI / Sources externes</span>
+                  <span>Configurer les sources IA</span>
                 </ds-trigger>
               </div>
             </div>
           )}
 
-          <div class="v2n-wizard-choices">
+          <div class="v2n-wizard-choices" role="group" aria-label="Options de traitement combinables">
             <ds-trigger
               target="#v2n-dictaphone"
-              action="selectRawMode"
+              action='toggleWizardOption:["store"]'
               type="control"
               class={{
                 'v2n-choice-card': true,
-                'v2n-choice-card--active': cap.mode === 'raw',
-                'is-active': cap.mode === 'raw',
+                'v2n-choice-card--compact': true,
+                'v2n-choice-card--active': cap.optStore,
+                'is-active': cap.optStore,
               }}
+              aria-pressed={String(cap.optStore)}
               disabled={busy}
             >
-              <div class="v2n-choice-card__head">
-                <strong>{rawChoiceTitle}</strong>
-                <ds-badge type="success">Hors-ligne</ds-badge>
-              </div>
-              <span class="v2n-muted">{rawChoiceDesc}</span>
+              <strong>Stocker</strong>
+              {cap.optStore && <ds-icon type="ok-circle"></ds-icon>}
             </ds-trigger>
 
             <ds-trigger
               target="#v2n-dictaphone"
-              action="cleanWithAi"
+              action='toggleWizardOption:["clean"]'
               type="control"
               class={{
                 'v2n-choice-card': true,
-                'v2n-choice-card--active': cap.mode === 'ai_cleaned',
-                'is-active': cap.mode === 'ai_cleaned',
+                'v2n-choice-card--compact': true,
+                'v2n-choice-card--active': cap.optCleanAi,
+                'is-active': cap.optCleanAi,
               }}
+              aria-pressed={String(cap.optCleanAi)}
               disabled={busy}
             >
-              <div class="v2n-choice-card__head">
-                <strong>{aiChoiceTitle}</strong>
-                <ds-badge type={aiOffline ? 'neutral' : 'info'}>
-                  {aiOffline ? 'Source LLM requise' : 'IA prête'}
-                </ds-badge>
-              </div>
-              <span class="v2n-muted">{aiChoiceDesc}</span>
+              <strong>Nettoyer avec l'IA</strong>
+              {cap.optCleanAi && <ds-icon type="ok-circle"></ds-icon>}
             </ds-trigger>
 
             <ds-trigger
               target="#v2n-dictaphone"
-              action="autoOrganize"
+              action='toggleWizardOption:["classify"]'
               type="control"
-              class="v2n-choice-card"
+              class={{
+                'v2n-choice-card': true,
+                'v2n-choice-card--compact': true,
+                'v2n-choice-card--active': cap.optClassifyAi,
+                'is-active': cap.optClassifyAi,
+              }}
+              aria-pressed={String(cap.optClassifyAi)}
               disabled={busy}
             >
-              <div class="v2n-choice-card__head">
-                <strong>3. Classement auto (Agent IA)</strong>
-              </div>
-              <span class="v2n-muted">
-                Propose des ajouts dans tes notes existantes (onglet Propositions IA).
-              </span>
+              <strong>Classer avec l'IA</strong>
+              {cap.optClassifyAi && <ds-icon type="ok-circle"></ds-icon>}
             </ds-trigger>
           </div>
 
+          {hasAiSelection && (
+            <div class="v2n-actions-row">
+              <ds-trigger
+                target="#v2n-dictaphone"
+                action="applyAiOptions"
+                type="button"
+                mods="sm,stl-1"
+                disabled={busy}
+              >
+                <ds-icon type="star"></ds-icon>
+                <span>{cap.processingAi ? 'Traitement IA…' : aiActionLabel}</span>
+              </ds-trigger>
+            </div>
+          )}
+
           {cap.processingAi && (
-            <ds-loader
-              label="Traitement intelligent via FreeLLMAPI…"
-              show-label
-            ></ds-loader>
+            <ds-loader label="Traitement IA en cours…" show-label></ds-loader>
           )}
 
           {showStorageForm && (
             <form class="v2n-subform" onSubmit={(ev) => void this.handleStoreCaptured(ev)}>
-              <ds-title block sub>
-                <h3>Choisir ou créer le thème de destination</h3>
-              </ds-title>
-
               <div class="v2n-grid-2">
                 <ds-field label="Thème de destination">
                   <select
@@ -1929,7 +2061,7 @@ export class V2nDictaphone {
 
               <ds-field
                 label={
-                  cap.mode === 'ai_cleaned'
+                  cap.aiCleanedDone
                     ? 'Note nettoyée par l’IA (modifiable avant stockage)'
                     : 'Contenu Markdown (modifiable avant stockage)'
                 }
@@ -1947,7 +2079,7 @@ export class V2nDictaphone {
                 ></textarea>
               </ds-field>
 
-              {cap.mode === 'ai_cleaned' && cap.rawTranscript && (
+              {cap.aiCleanedDone && cap.rawTranscript && (
                 <ds-panel type="collapsible">
                   <span slot="title">Voir le contenu brut d'origine</span>
                   <p class="v2n-muted">{cap.rawTranscript}</p>
@@ -1973,18 +2105,20 @@ export class V2nDictaphone {
                 </label>
               )}
 
-              <div class="v2n-actions-row">
-                <ds-trigger
-                  target="#v2n-dictaphone"
-                  action="storeCaptured"
-                  type="button"
-                  mods="sm,stl-1"
-                  disabled={busy}
-                >
-                  <ds-icon type="ok"></ds-icon>
-                  <span>{cap.saving ? 'Enregistrement…' : 'Enregistrer dans le thème'}</span>
-                </ds-trigger>
-              </div>
+              {cap.optStore && (
+                <div class="v2n-actions-row">
+                  <ds-trigger
+                    target="#v2n-dictaphone"
+                    action="storeCaptured"
+                    type="button"
+                    mods="sm,stl-1"
+                    disabled={busy}
+                  >
+                    <ds-icon type="ok"></ds-icon>
+                    <span>{cap.saving ? 'Enregistrement…' : 'Enregistrer dans le thème'}</span>
+                  </ds-trigger>
+                </div>
+              )}
             </form>
           )}
         </div>

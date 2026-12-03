@@ -19,8 +19,70 @@ import {
 import { getNativeRecorderStatus } from '../services/voice-native';
 
 export type ViewId = 'dictaphone' | 'proposals' | 'explorer' | 'assistant' | 'settings';
-export type ThemeId = 'dark' | 'light' | 'neumorphism';
+export type ThemeFamily = 'classic' | 'neumorphism';
+export type ThemeVariant = 'light' | 'dark';
+export type ThemeId = 'dark' | 'light' | 'neumorphism' | 'neumorphism-dark';
 export type ToastVariant = 'default' | 'success' | 'warning' | 'error';
+
+export interface ThemeVariantOption {
+  variant: ThemeVariant;
+  themeId: ThemeId;
+  label: string;
+  description: string;
+  swatches: [string, string, string];
+}
+
+export interface ThemeFamilyOption {
+  family: ThemeFamily;
+  label: string;
+  description: string;
+  variants: ThemeVariantOption[];
+}
+
+export const THEME_FAMILIES: ThemeFamilyOption[] = [
+  {
+    family: 'classic',
+    label: 'Classique',
+    description: 'Design net et contrasté, épuré et lisible.',
+    variants: [
+      {
+        variant: 'light',
+        themeId: 'light',
+        label: 'Clair',
+        description: 'Palette lumineuse adaptée au plein jour.',
+        swatches: ['#ffffff', '#f1f5f9', '#2563eb'],
+      },
+      {
+        variant: 'dark',
+        themeId: 'dark',
+        label: 'Sombre',
+        description: 'Palette sombre contrastée pour limiter la fatigue visuelle.',
+        swatches: ['#0b1120', '#182234', '#3b82f6'],
+      },
+    ],
+  },
+  {
+    family: 'neumorphism',
+    label: 'Neuromorphisme',
+    description: 'Surfaces douces et aérées sculptées en relief léger.',
+    variants: [
+      {
+        variant: 'light',
+        themeId: 'neumorphism',
+        label: 'Clair',
+        description: 'Reliefs clairs très doux et lumineux.',
+        swatches: ['#eef2f7', '#d1dbe8', '#6378f6'],
+      },
+      {
+        variant: 'dark',
+        themeId: 'neumorphism-dark',
+        label: 'Sombre',
+        description: 'Reliefs ardoise sombres doux et reposants.',
+        swatches: ['#1e2430', '#2a3346', '#8195ff'],
+      },
+    ],
+  },
+];
 
 export interface ThemeOption {
   id: ThemeId;
@@ -29,33 +91,41 @@ export interface ThemeOption {
   swatches: [string, string, string];
 }
 
-export const THEME_OPTIONS: ThemeOption[] = [
-  {
-    id: 'dark',
-    label: 'Sombre',
-    description: 'Interface sombre contrastée pour limiter la fatigue visuelle.',
-    swatches: ['#0b1120', '#182234', '#3b82f6'],
-  },
-  {
-    id: 'light',
-    label: 'Clair',
-    description: 'Thème lumineux et épuré, lisible en plein jour.',
-    swatches: ['#ffffff', '#f1f5f9', '#2563eb'],
-  },
-  {
-    id: 'neumorphism',
-    label: 'Neumorphisme',
-    description: 'Surfaces douces et aérées sculptées en relief léger.',
-    swatches: ['#eef2f7', '#d1dbe8', '#6378f6'],
-  },
-];
+export const THEME_OPTIONS: ThemeOption[] = THEME_FAMILIES.flatMap((fam) =>
+  fam.variants.map((v) => ({
+    id: v.themeId,
+    label: `${fam.label} — ${v.label}`,
+    description: v.description,
+    swatches: v.swatches,
+  })),
+);
 
 export function isValidTheme(value: string | null | undefined): value is ThemeId {
-  return value === 'dark' || value === 'light' || value === 'neumorphism';
+  return (
+    value === 'dark' ||
+    value === 'light' ||
+    value === 'neumorphism' ||
+    value === 'neumorphism-dark'
+  );
+}
+
+export function getThemeFamily(theme: ThemeId): ThemeFamily {
+  return theme === 'neumorphism' || theme === 'neumorphism-dark' ? 'neumorphism' : 'classic';
+}
+
+export function getThemeVariant(theme: ThemeId): ThemeVariant {
+  return theme === 'light' || theme === 'neumorphism' ? 'light' : 'dark';
+}
+
+export function resolveThemeId(family: ThemeFamily, variant: ThemeVariant): ThemeId {
+  if (family === 'neumorphism') {
+    return variant === 'dark' ? 'neumorphism-dark' : 'neumorphism';
+  }
+  return variant === 'light' ? 'light' : 'dark';
 }
 
 export function getThemeLabel(theme: ThemeId): string {
-  return THEME_OPTIONS.find((t) => t.id === theme)?.label ?? 'Sombre';
+  return THEME_OPTIONS.find((t) => t.id === theme)?.label ?? 'Classique — Sombre';
 }
 
 export interface ConfirmOptions {
@@ -196,6 +266,16 @@ export function setTheme(theme: ThemeId): void {
   notify();
 }
 
+export function setThemeFamily(family: ThemeFamily): void {
+  const variant = getThemeVariant(state.theme);
+  setTheme(resolveThemeId(family, variant));
+}
+
+export function setThemeVariant(variant: ThemeVariant): void {
+  const family = getThemeFamily(state.theme);
+  setTheme(resolveThemeId(family, variant));
+}
+
 export function cycleTheme(): void {
   const idx = THEME_OPTIONS.findIndex((t) => t.id === state.theme);
   const next = THEME_OPTIONS[(idx + 1) % THEME_OPTIONS.length].id;
@@ -244,10 +324,24 @@ export function confirmAction(opts: ConfirmOptions): Promise<boolean> {
     return Promise.resolve(window.confirm(`${opts.title}\n\n${opts.message}`));
   }
 
+  const okLabelEl = document.querySelector<HTMLElement>('#v2n-confirm-ok-label');
+  const cancelLabelEl = document.querySelector<HTMLElement>('#v2n-confirm-cancel-label');
   titleEl.textContent = opts.title;
   msgEl.textContent = opts.message;
-  okBtn.textContent = opts.confirmLabel ?? 'Confirmer';
-  cancelBtn.textContent = opts.cancelLabel ?? 'Annuler';
+  const okText = opts.confirmLabel ?? 'Confirmer';
+  const cancelText = opts.cancelLabel ?? 'Annuler';
+  if (okLabelEl) {
+    okLabelEl.textContent = okText;
+  } else {
+    const inner = okBtn.querySelector('button');
+    if (inner) inner.textContent = okText;
+  }
+  if (cancelLabelEl) {
+    cancelLabelEl.textContent = cancelText;
+  } else {
+    const inner = cancelBtn.querySelector('button');
+    if (inner) inner.textContent = cancelText;
+  }
   okBtn.mods = opts.danger ? ['sm', 'stl-1', 'danger'] : ['sm', 'stl-1'];
   modal.shown = true;
 

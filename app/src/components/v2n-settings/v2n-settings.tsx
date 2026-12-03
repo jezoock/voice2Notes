@@ -17,7 +17,10 @@ import {
   testStorageSource,
 } from '../../services/tauri-bridge';
 import {
+  THEME_FAMILIES,
   THEME_OPTIONS,
+  getThemeFamily,
+  getThemeVariant,
   confirmAction,
   getStoreState,
   isDesktopPlatform,
@@ -161,6 +164,7 @@ export class V2nSettings {
   @State() usageDetailed = false;
   @State() busyStorageId: string | null = null;
   @State() storageResults: Record<string, { ok: boolean; text: string }> = {};
+  @State() modelDraftBySource: Record<string, string> = {};
 
   @State() dockerStatus: DockerFreeLlmStatus | null = null;
   @State() dockerLoading = false;
@@ -213,7 +217,18 @@ export class V2nSettings {
       id: t.id || `${t.kind}-${i}`,
       name: t.name || STORAGE_LABELS[t.kind as StorageKind] || t.kind,
     }));
-    cfg.llm.external_sources = cfg.llm.external_sources ?? [];
+    cfg.llm.external_sources = (cfg.llm.external_sources ?? []).map((src) => ({
+      ...src,
+      preferred_models: src.preferred_models ?? [],
+    }));
+    cfg.desktop = {
+      minimize_to_tray: cfg.desktop?.minimize_to_tray ?? true,
+      dictaphone_shortcut: cfg.desktop?.dictaphone_shortcut || 'Ctrl+Shift+Space',
+    };
+    cfg.voice = {
+      ...cfg.voice,
+      use_llm_transcription: Boolean(cfg.voice.use_llm_transcription),
+    };
     return cfg;
   }
 
@@ -425,6 +440,7 @@ export class V2nSettings {
         base_url: preset.base_url,
         api_key: '',
         model_override: preset.model_override || null,
+        preferred_models: [],
         enabled: true,
         timeout_ms: 8000,
       });
@@ -757,6 +773,90 @@ export class V2nSettings {
     await this.handleLoadDockerLogs();
   }
 
+  private formatCapturedShortcut(ev: KeyboardEvent): string | null {
+    const key = ev.key;
+    if (['Control', 'Shift', 'Alt', 'Meta'].includes(key)) return null;
+    const parts: string[] = [];
+    if (ev.ctrlKey) parts.push('Ctrl');
+    if (ev.shiftKey) parts.push('Shift');
+    if (ev.altKey) parts.push('Alt');
+    if (ev.metaKey) parts.push('Super');
+    let main = '';
+    if (ev.code === 'Space' || key === ' ') main = 'Space';
+    else if (/^F([1-9]|1[0-2])$/i.test(key)) main = key.toUpperCase();
+    else if (key.length === 1 && /[a-z0-9]/i.test(key)) main = key.toUpperCase();
+    else if (key === 'Enter' || key === 'Tab' || key === 'Escape') main = key;
+    else return null;
+    parts.push(main);
+    return parts.join('+');
+  }
+
+  private getModelsForSource(src: ExternalLlmSource): string[] {
+    const diag =
+      this.singleProbes[src.id] ??
+      this.probeReport?.externals.find((e) => e.id === src.id)?.diagnostic;
+    const fromDiag = diag?.available_models?.length
+      ? diag.available_models
+      : diag?.competent_ready_models ?? [];
+    const base = ['auto', 'auto:smart', 'auto:fast', 'auto:balanced', 'auto:reliable'];
+    const merged: string[] = [];
+    for (const m of [...base, ...fromDiag]) {
+      if (m && !merged.includes(m)) merged.push(m);
+    }
+    return merged;
+  }
+
+  @Method()
+  async addPreferredModel(sourceId: string): Promise<void> {
+    const chosen = (this.modelDraftBySource[sourceId] ?? '').trim();
+    if (!chosen) {
+      showToast('Choisis ou saisis un modèle à ajouter', 'warning');
+      return;
+    }
+    this.patchDraft((c) => {
+      const t = c.llm.external_sources?.find((x) => x.id === sourceId);
+      if (!t) return;
+      const list = [...(t.preferred_models ?? [])];
+      if (!list.includes(chosen)) list.push(chosen);
+      t.preferred_models = list;
+    });
+    this.modelDraftBySource = { ...this.modelDraftBySource, [sourceId]: '' };
+  }
+
+  @Method()
+  async movePreferredModel(sourceId: string, index: number, delta: -1 | 1): Promise<void> {
+    this.patchDraft((c) => {
+      const t = c.llm.external_sources?.find((x) => x.id === sourceId);
+      if (!t || !t.preferred_models) return;
+      const list = [...t.preferred_models];
+      const nextIdx = index + delta;
+      if (index < 0 || nextIdx < 0 || nextIdx >= list.length) return;
+      const [item] = list.splice(index, 1);
+      list.splice(nextIdx, 0, item);
+      t.preferred_models = list;
+    });
+  }
+
+  @Method()
+  async removePreferredModel(sourceId: string, index: number): Promise<void> {
+    this.patchDraft((c) => {
+      const t = c.llm.external_sources?.find((x) => x.id === sourceId);
+      if (!t || !t.preferred_models) return;
+      t.preferred_models = t.preferred_models.filter((_, i) => i !== index);
+    });
+  }
+
+  @Method()
+  async resetDictaphoneShortcut(): Promise<void> {
+    this.patchDraft((c) => {
+      c.desktop = {
+        minimize_to_tray: c.desktop?.minimize_to_tray ?? true,
+        dictaphone_shortcut: 'Ctrl+Shift+Space',
+      };
+    });
+    showToast('Raccourci réinitialisé : Ctrl+Shift+Space (pense à enregistrer)');
+  }
+
   @Method()
   async openAndroidShortcut(target: AndroidShortcutTarget): Promise<void> {
     try {
@@ -781,17 +881,21 @@ export class V2nSettings {
 
   private renderThemeCard() {
     const currentTheme = this.shared.theme;
+    const currentFamily = getThemeFamily(currentTheme);
+    const currentVariant = getThemeVariant(currentTheme);
+    const activeFamilyObj =
+      THEME_FAMILIES.find((f) => f.family === currentFamily) ?? THEME_FAMILIES[0];
+
     return (
       <ds-block section class="v2n-card" label="Thème et apparence">
         <div class="v2n-stack">
           <div class="v2n-list-header">
             <div>
               <ds-title block>
-                <h2>Thème visuel de l'application</h2>
+                <h2>Thème &amp; déclinaison de couleurs</h2>
               </ds-title>
               <p class="v2n-muted">
-                Chaque thème est compilé directement depuis le moteur SCSS <code>dot-stash</code> et
-                s'applique instantanément sans rechargement.
+                Choisis d'abord un thème visuel, puis sa déclinaison de couleurs (clair ou sombre).
               </p>
             </div>
             <ds-badge type="info">
@@ -799,34 +903,75 @@ export class V2nSettings {
             </ds-badge>
           </div>
 
-          <div class="v2n-theme-grid" role="radiogroup" aria-label="Choisir un thème">
-            {THEME_OPTIONS.map((opt) => {
-              const active = currentTheme === opt.id;
-              return (
-                <ds-trigger
-                  key={opt.id}
-                  target="#v2n-app"
-                  action={`setTheme:${JSON.stringify([opt.id])}`}
-                  type="control"
-                  class={{ 'v2n-theme-card': true, 'is-active': active }}
-                  aria-pressed={String(active)}
-                >
-                  <div class="v2n-theme-card__head">
-                    <strong>{opt.label}</strong>
-                    <div class="v2n-theme-swatches" aria-hidden="true">
-                      {opt.swatches.map((hex) => (
-                        <span
-                          class="v2n-theme-swatch"
-                          style={{ backgroundColor: hex }}
-                        ></span>
-                      ))}
+          <div class="v2n-stack">
+            <ds-title block sub>
+              <h3>1. Thème</h3>
+            </ds-title>
+            <div class="v2n-theme-grid" role="radiogroup" aria-label="Choisir un thème">
+              {THEME_FAMILIES.map((fam) => {
+                const active = currentFamily === fam.family;
+                return (
+                  <ds-trigger
+                    key={fam.family}
+                    target="#v2n-app"
+                    action={`setThemeFamily:${JSON.stringify([fam.family])}`}
+                    type="control"
+                    class={{ 'v2n-theme-card': true, 'is-active': active }}
+                    aria-pressed={String(active)}
+                  >
+                    <div class="v2n-theme-card__head">
+                      <strong>{fam.label}</strong>
+                      <div class="v2n-theme-swatches" aria-hidden="true">
+                        {fam.variants.map((v) => (
+                          <span
+                            key={v.themeId}
+                            class="v2n-theme-swatch"
+                            style={{ backgroundColor: v.swatches[0] }}
+                          ></span>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                  <span class="v2n-muted">{opt.description}</span>
-                  {active && <ds-badge type="success">Sélectionné</ds-badge>}
-                </ds-trigger>
-              );
-            })}
+                    <span class="v2n-muted">{fam.description}</span>
+                    {active && <ds-badge type="success">Sélectionné</ds-badge>}
+                  </ds-trigger>
+                );
+              })}
+            </div>
+          </div>
+
+          <div class="v2n-stack">
+            <ds-title block sub>
+              <h3>2. Déclinaison de couleurs ({activeFamilyObj.label})</h3>
+            </ds-title>
+            <div class="v2n-theme-grid" role="radiogroup" aria-label="Choisir une déclinaison de couleurs">
+              {activeFamilyObj.variants.map((v) => {
+                const active = currentVariant === v.variant;
+                return (
+                  <ds-trigger
+                    key={v.themeId}
+                    target="#v2n-app"
+                    action={`setThemeVariant:${JSON.stringify([v.variant])}`}
+                    type="control"
+                    class={{ 'v2n-theme-card': true, 'is-active': active }}
+                    aria-pressed={String(active)}
+                  >
+                    <div class="v2n-theme-card__head">
+                      <strong>{v.label}</strong>
+                      <div class="v2n-theme-swatches" aria-hidden="true">
+                        {v.swatches.map((hex) => (
+                          <span
+                            class="v2n-theme-swatch"
+                            style={{ backgroundColor: hex }}
+                          ></span>
+                        ))}
+                      </div>
+                    </div>
+                    <span class="v2n-muted">{v.description}</span>
+                    {active && <ds-badge type="success">Sélectionné</ds-badge>}
+                  </ds-trigger>
+                );
+              })}
+            </div>
           </div>
         </div>
       </ds-block>
@@ -1557,11 +1702,42 @@ export class V2nSettings {
                                   }
                                 />
                               </ds-field>
-                              <ds-field label="Modèle forcé (optionnel)">
+                              <ds-field label="Modèle forcé / mode (optionnel)">
+                                <select
+                                  onChange={(ev) => {
+                                    const val = (ev.target as HTMLSelectElement).value;
+                                    this.patchDraft((c) => {
+                                      const t = c.llm.external_sources?.find(
+                                        (x) => x.id === src.id,
+                                      );
+                                      if (t) t.model_override = val || null;
+                                    });
+                                  }}
+                                >
+                                  <option value="" selected={!src.model_override}>
+                                    — Automatique (stratégie globale) —
+                                  </option>
+                                  {this.getModelsForSource(src).map((m) => (
+                                    <option key={m} value={m} selected={src.model_override === m}>
+                                      {m}
+                                    </option>
+                                  ))}
+                                  {src.model_override &&
+                                    !this.getModelsForSource(src).includes(src.model_override) && (
+                                      <option value={src.model_override} selected>
+                                        {src.model_override}
+                                      </option>
+                                    )}
+                                </select>
+                              </ds-field>
+                            </div>
+
+                            <div class="v2n-grid-2">
+                              <ds-field label="Saisie libre du modèle (si hors liste)">
                                 <input
                                   type="text"
                                   value={src.model_override ?? ''}
-                                  placeholder="Vide = stratégie globale (auto:smart)"
+                                  placeholder="Ex. auto, auto:smart, gemini-2.5-flash…"
                                   onInput={(ev) =>
                                     this.patchDraft((c) => {
                                       const t = c.llm.external_sources?.find(
@@ -1575,14 +1751,11 @@ export class V2nSettings {
                                   }
                                 />
                               </ds-field>
-                            </div>
-
-                            <div class="v2n-grid-2">
                               <ds-field label="Timeout (ms)">
                                 <input
                                   type="number"
                                   min={1000}
-                                  max={60000}
+                                  max={120000}
                                   step={500}
                                   value={src.timeout_ms}
                                   onInput={(ev) =>
@@ -1600,6 +1773,100 @@ export class V2nSettings {
                                   }
                                 />
                               </ds-field>
+                            </div>
+
+                            <div class="v2n-stack">
+                              <div class="v2n-list-header">
+                                <span class="v2n-muted">
+                                  <strong>Ordre de préférence des modèles</strong> (optionnel —
+                                  clique sur « Tester » pour charger la liste des modèles de la source)
+                                </span>
+                              </div>
+                              <div class="v2n-grid-2">
+                                <ds-field label="Ajouter un modèle disponible à la liste ordonnée">
+                                  <select
+                                    onChange={(ev) => {
+                                      const val = (ev.target as HTMLSelectElement).value;
+                                      this.modelDraftBySource = {
+                                        ...this.modelDraftBySource,
+                                        [src.id]: val,
+                                      };
+                                    }}
+                                  >
+                                    <option
+                                      value=""
+                                      selected={!(this.modelDraftBySource[src.id] ?? '')}
+                                    >
+                                      — Choisir un modèle —
+                                    </option>
+                                    {this.getModelsForSource(src)
+                                      .filter((m) => !(src.preferred_models ?? []).includes(m))
+                                      .map((m) => (
+                                        <option
+                                          key={m}
+                                          value={m}
+                                          selected={this.modelDraftBySource[src.id] === m}
+                                        >
+                                          {m}
+                                        </option>
+                                      ))}
+                                  </select>
+                                </ds-field>
+                                <div class="v2n-actions-row">
+                                  <ds-trigger
+                                    target="#v2n-settings"
+                                    action={`addPreferredModel:${JSON.stringify([src.id])}`}
+                                    type="button"
+                                    mods="sm,stl-2"
+                                  >
+                                    <ds-icon type="plus"></ds-icon>
+                                    <span>Ajouter à l'ordre</span>
+                                  </ds-trigger>
+                                </div>
+                              </div>
+                              {(src.preferred_models ?? []).length > 0 && (
+                                <div class="v2n-stack">
+                                  {(src.preferred_models ?? []).map((modelId, mIdx, arr) => (
+                                    <div class="v2n-model-pref-row" key={`${src.id}-m-${modelId}`}>
+                                      <div class="v2n-actions-row">
+                                        <ds-badge type="info">#{mIdx + 1}</ds-badge>
+                                        <code>{modelId}</code>
+                                      </div>
+                                      <div class="v2n-actions-row">
+                                        <ds-trigger
+                                          target="#v2n-settings"
+                                          action={`movePreferredModel:${JSON.stringify([src.id, mIdx, -1])}`}
+                                          type="button"
+                                          mods="xs,stl-3"
+                                          disabled={mIdx === 0}
+                                          label="Monter le modèle"
+                                        >
+                                          <ds-icon type="up"></ds-icon>
+                                        </ds-trigger>
+                                        <ds-trigger
+                                          target="#v2n-settings"
+                                          action={`movePreferredModel:${JSON.stringify([src.id, mIdx, 1])}`}
+                                          type="button"
+                                          mods="xs,stl-3"
+                                          disabled={mIdx === arr.length - 1}
+                                          label="Descendre le modèle"
+                                        >
+                                          <ds-icon type="down"></ds-icon>
+                                        </ds-trigger>
+                                        <ds-trigger
+                                          target="#v2n-settings"
+                                          action={`removePreferredModel:${JSON.stringify([src.id, mIdx])}`}
+                                          type="button"
+                                          mods="xs,stl-1,danger"
+                                          label="Retirer le modèle"
+                                        >
+                                          <ds-icon type="trash"></ds-icon>
+                                        </ds-trigger>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
                             </div>
 
                             {diag && this.renderDiagnosticAlert(`Diagnostic — ${src.name}`, diag)}
@@ -1756,6 +2023,24 @@ export class V2nSettings {
                       />
                     </ds-field>
                   </div>
+                  <label class="v2n-checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(cfg.voice.use_llm_transcription)}
+                      onChange={(ev) =>
+                        this.patchDraft(
+                          (c) =>
+                            (c.voice.use_llm_transcription = (
+                              ev.target as HTMLInputElement
+                            ).checked),
+                        )
+                      }
+                    />
+                    <span>
+                      Utiliser un LLM (Whisper) pour la transcription audio (sinon transcription
+                      locale, le LLM ne sert qu'à nettoyer et affiner le texte)
+                    </span>
+                  </label>
                 </div>
               </ds-block>
 
@@ -1773,6 +2058,8 @@ export class V2nSettings {
                           this.patchDraft((c) => {
                             c.desktop = {
                               minimize_to_tray: (ev.target as HTMLInputElement).checked,
+                              dictaphone_shortcut:
+                                c.desktop?.dictaphone_shortcut || 'Ctrl+Shift+Space',
                             };
                           })
                         }
@@ -1782,10 +2069,57 @@ export class V2nSettings {
                         fermeture
                       </span>
                     </label>
-                    <p class="v2n-muted">
-                      <strong>Raccourci global :</strong> <code>Ctrl + Shift + Espace</code> démarre
-                      ou arrête l'enregistrement depuis n'importe quelle application Windows.
-                    </p>
+                    <div class="v2n-path-row">
+                      <ds-field label="Raccourci déclenchant le dictaphone (clique puis presse ta combinaison)">
+                        <input
+                          type="text"
+                          value={cfg.desktop?.dictaphone_shortcut || 'Ctrl+Shift+Space'}
+                          placeholder="Ctrl+Shift+Space"
+                          onKeyDown={(ev) => {
+                            if (ev.key === 'Tab') return;
+                            if (ev.key === 'Backspace' || ev.key === 'Delete') {
+                              ev.preventDefault();
+                              this.patchDraft((c) => {
+                                c.desktop = {
+                                  minimize_to_tray: c.desktop?.minimize_to_tray ?? true,
+                                  dictaphone_shortcut: '',
+                                };
+                              });
+                              return;
+                            }
+                            const combo = this.formatCapturedShortcut(ev);
+                            if (combo) {
+                              ev.preventDefault();
+                              this.patchDraft((c) => {
+                                c.desktop = {
+                                  minimize_to_tray: c.desktop?.minimize_to_tray ?? true,
+                                  dictaphone_shortcut: combo,
+                                };
+                              });
+                            }
+                          }}
+                          onInput={(ev) =>
+                            this.patchDraft((c) => {
+                              c.desktop = {
+                                minimize_to_tray: c.desktop?.minimize_to_tray ?? true,
+                                dictaphone_shortcut: (ev.target as HTMLInputElement).value,
+                              };
+                            })
+                          }
+                        />
+                      </ds-field>
+                      <div class="v2n-actions-row">
+                        <ds-trigger
+                          target="#v2n-settings"
+                          action="resetDictaphoneShortcut"
+                          type="button"
+                          mods="sm,stl-3"
+                        >
+                          <ds-icon type="arrows-cw"></ds-icon>
+                          <span>Défaut</span>
+                        </ds-trigger>
+                      </div>
+                    </div>
                   </div>
                 </ds-block>
               )}

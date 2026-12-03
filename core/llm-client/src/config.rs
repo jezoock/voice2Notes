@@ -115,6 +115,10 @@ pub struct ExternalLlmSource {
     pub api_key: String,
     #[serde(default)]
     pub model_override: Option<String>,
+    /// Liste ordonnée de modèles préférés essayés séquentiellement sur cette source
+    /// avant de basculer vers la source suivante.
+    #[serde(default)]
+    pub preferred_models: Vec<String>,
     pub enabled: bool,
     #[serde(default = "default_external_timeout_ms")]
     pub timeout_ms: u64,
@@ -173,6 +177,9 @@ pub struct InstanceDiagnostic {
     pub competent_ready: bool,
     pub total_ready_models: usize,
     pub competent_ready_models: Vec<String>,
+    /// Ensemble des modèles exposés par `GET /v1/models` (alias `auto*` + modèles catalogue).
+    #[serde(default)]
+    pub available_models: Vec<String>,
     pub error: Option<String>,
 }
 

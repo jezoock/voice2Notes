@@ -1,0 +1,316 @@
+// Règles structurelles partagées entre Neumorphisme Clair et Neumorphisme Sombre.
+// Chaque déclinaison fournit ses tokens `--neu-*` dans `:root`.
+
+body,
+v2n-app {
+  background: var(--neu-surface);
+  color: var(--ds-color-gray-darkest);
+  line-height: 1.55;
+}
+
+.v2n-main {
+  padding: 1.35rem 1.25rem 6rem;
+}
+
+@media (min-width: 960px) {
+  .v2n-desktop-rail {
+    width: 262px;
+    padding: 1.45rem 1.2rem;
+  }
+
+  .v2n-main {
+    padding: 2rem 2.5rem 3.5rem;
+  }
+}
+
+.v2n-stack {
+  gap: 1.35rem;
+}
+
+.v2n-grid-2,
+.v2n-wizard-choices,
+.v2n-capture-grid,
+.v2n-theme-grid,
+.v2n-kpi-grid,
+.v2n-docker-status-grid {
+  gap: 1.15rem;
+}
+
+.v2n-actions-row,
+.v2n-meta-row,
+.v2n-chip-row,
+.v2n-md-toolbar {
+  gap: 0.65rem;
+}
+
+.v2n-list-header,
+.v2n-editor-topbar,
+.v2n-mode-bar {
+  gap: 0.9rem;
+}
+
+.v2n-nav-list {
+  gap: 0.55rem;
+}
+
+.v2n-topbar {
+  background: var(--neu-surface);
+  border-bottom: 0;
+  padding: 0.8rem 1.35rem;
+  box-shadow: var(--neu-topbar-shadow);
+}
+
+.v2n-desktop-rail {
+  background: var(--neu-surface);
+  border-right: 0;
+  box-shadow: var(--neu-rail-shadow);
+}
+
+.v2n-bottom-tabs {
+  background: var(--neu-surface);
+  border-top: 0;
+  padding: 0.5rem 0.5rem calc(0.5rem + env(safe-area-inset-bottom));
+  gap: 0.35rem;
+  box-shadow: var(--neu-bottom-shadow);
+}
+
+ds-block.v2n-card,
+.v2n-settings-header {
+  background: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  border-radius: 1.6rem;
+  padding: 1.65rem 1.9rem;
+  margin-bottom: 1.35rem;
+  box-shadow: var(--neu-shadow-out);
+}
+
+.v2n-subform {
+  background: var(--neu-surface);
+  border: 1px solid var(--neu-border-soft);
+  border-radius: 1.25rem;
+  padding: 1.35rem 1.5rem;
+  gap: 1rem;
+  box-shadow: var(--neu-shadow-out-sm);
+}
+
+.v2n-kpi-tile,
+.v2n-usage-row,
+.v2n-docker-tile,
+.v2n-entry-row,
+.v2n-commit-row,
+.v2n-reply-box {
+  background: var(--neu-surface);
+  border: 1px solid var(--neu-border-soft);
+  border-radius: 1.15rem;
+  padding: 0.9rem 1.15rem;
+  box-shadow: var(--neu-shadow-out-sm);
+}
+
+.v2n-entry-row {
+  border-bottom: 1px solid var(--neu-border-soft);
+}
+
+.v2n-divider {
+  border-top: 1px solid var(--neu-divider);
+  margin: 0.5rem 0;
+}
+
+.v2n-dropzone {
+  background: var(--neu-surface-alt);
+  border: 1.5px dashed var(--neu-accent-ring);
+  border-radius: 1.35rem;
+  padding: 2rem 1.5rem;
+  box-shadow: var(--neu-shadow-in-sm);
+
+  &:hover {
+    background: var(--neu-surface);
+    border-color: var(--ds-color-primary-base);
+    box-shadow: var(--neu-shadow-in);
+  }
+}
+
+input:not([type='checkbox'], [type='radio'], [type='range'], [type='file']),
+select,
+textarea,
+.v2n-logs-box,
+.v2n-diff-box,
+.v2n-markdown-preview,
+.v2n-transcript-box {
+  background: var(--neu-surface-alt);
+  border: 1px solid var(--neu-border);
+  border-radius: 1rem;
+  padding: 0.7rem 0.95rem;
+  box-shadow: var(--neu-shadow-in-sm);
+  color: var(--ds-color-gray-darkest);
+  transition: box-shadow 0.18s ease, border-color 0.18s ease;
+
+  &:focus {
+    outline: none;
+    border-color: var(--neu-accent-ring);
+    box-shadow: var(--neu-shadow-in-sm), 0 0 0 4px var(--neu-accent-glow);
+  }
+}
+
+ds-trigger.ds-button {
+  border-radius: 1rem;
+  border: 1px solid var(--neu-border);
+  box-shadow: var(--neu-shadow-out-sm);
+  transition: box-shadow 0.18s ease, transform 0.18s ease, background-color 0.18s ease;
+
+  &:not([disabled]):hover {
+    transform: translateY(-1px);
+  }
+
+  &:not([disabled]):active {
+    transform: translateY(0);
+    box-shadow: var(--neu-shadow-in-sm);
+  }
+
+  &.--stl-1 {
+    --ds-trigger-background: var(--neu-accent-grad);
+    --ds-trigger-border-color: transparent;
+    --ds-trigger-color: #ffffff;
+    --ds-trigger-hover-background: var(--neu-accent-grad-hover);
+    --ds-trigger-hover-color: #ffffff;
+    background: var(--neu-accent-grad);
+    box-shadow: var(--neu-accent-shadow);
+  }
+
+  &.--stl-2,
+  &.--stl-3 {
+    --ds-trigger-background: var(--neu-surface);
+    --ds-trigger-border-color: var(--neu-border);
+    --ds-trigger-color: var(--ds-color-gray-darkest);
+    --ds-trigger-hover-background: var(--neu-surface-alt);
+    --ds-trigger-hover-color: var(--ds-color-primary-base);
+  }
+
+  &.--danger {
+    background: var(--neu-danger-grad);
+    --ds-trigger-color: #ffffff;
+    --ds-trigger-hover-color: #ffffff;
+    box-shadow: var(--neu-danger-shadow);
+  }
+}
+
+.v2n-nav-item,
+.v2n-bottom-tabs__btn,
+.v2n-chip,
+.v2n-choice-card,
+.v2n-theme-card {
+  background: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  border-radius: 1.15rem;
+  box-shadow: var(--neu-shadow-out-sm);
+  transition: box-shadow 0.18s ease, transform 0.18s ease, background-color 0.18s ease;
+
+  &:hover {
+    background: var(--neu-surface-alt);
+    transform: translateY(-1px);
+  }
+
+  &[aria-current='page'],
+  &[aria-pressed='true'],
+  &.is-active {
+    background: var(--neu-surface);
+    box-shadow: var(--neu-shadow-in);
+    color: var(--ds-color-primary-base);
+    transform: none;
+  }
+}
+
+.v2n-nav-item {
+  padding: 0.85rem 1.1rem;
+}
+
+.v2n-choice-card,
+.v2n-theme-card {
+  padding: 1.3rem 1.4rem;
+  gap: 0.6rem;
+  border-radius: 1.3rem;
+}
+
+.v2n-chip {
+  padding: 0.48rem 0.92rem;
+  border-radius: 999px;
+}
+
+.v2n-dictaphone-hero {
+  gap: 1.35rem;
+  padding: 1.4rem 1rem;
+}
+
+.v2n-record-btn {
+  width: 6rem;
+  height: 6rem;
+  background: var(--neu-accent-grad);
+  border: 6px solid var(--neu-surface);
+  box-shadow: 12px 12px 26px var(--neu-dark), -12px -12px 26px var(--neu-light);
+
+  &:active {
+    box-shadow: var(--neu-shadow-in);
+  }
+
+  &.is-recording {
+    background: var(--neu-danger-grad);
+    box-shadow:
+      0 0 0 8px rgb(236 100 100 / 16%),
+      12px 12px 26px var(--neu-dark),
+      -12px -12px 26px var(--neu-light);
+  }
+}
+
+.v2n-settings-tabs {
+  gap: 0.5rem 0.7rem;
+
+  > ds-panel > .ds-panel__title {
+    border-bottom: 0;
+    border-radius: 1.1rem;
+    padding: 0.75rem 1.15rem;
+    background: var(--neu-surface);
+    box-shadow: var(--neu-shadow-out-sm);
+    margin-bottom: 1.3rem;
+  }
+
+  > ds-panel[expanded] > .ds-panel__title {
+    box-shadow: var(--neu-shadow-in);
+    color: var(--ds-color-primary-base);
+  }
+}
+
+ds-alert .ds-alert {
+  background: var(--neu-surface);
+  border-radius: 1.15rem;
+  padding: 1rem 1.2rem;
+  box-shadow: var(--neu-shadow-out-sm);
+}
+
+ds-badge {
+  --ds-badge-color: #ffffff;
+  color: #ffffff;
+  border-radius: 999px;
+}
+
+ds-modal .ds-modal {
+  background: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  border-radius: 1.55rem;
+  padding: 1.5rem;
+  box-shadow: var(--neu-shadow-out);
+}
+
+#v2n-debug-modal .ds-modal {
+  border-radius: 0;
+  border: 0;
+}
+
+ds-toaster {
+  --ds-toaster-background: var(--neu-toaster-bg);
+  --ds-toaster-color: #f8fafc;
+}
+
+.v2n-usage-bar,
+.v2n-mic-meter {
+  background: var(--neu-surface);
+  box-shadow: var(--neu-shadow-in-sm);
+}

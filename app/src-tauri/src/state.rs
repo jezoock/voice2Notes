@@ -16,16 +16,24 @@ const USAGE_FILENAME: &str = "llm-usage.json";
 pub struct DesktopSettings {
     #[serde(default = "default_minimize_to_tray")]
     pub minimize_to_tray: bool,
+    /// Raccourci global déclenchant le dictaphone (ex. `"Ctrl+Shift+Space"`).
+    #[serde(default = "default_dictaphone_shortcut")]
+    pub dictaphone_shortcut: String,
 }
 
 fn default_minimize_to_tray() -> bool {
     true
 }
 
+pub fn default_dictaphone_shortcut() -> String {
+    "Ctrl+Shift+Space".to_string()
+}
+
 impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
             minimize_to_tray: true,
+            dictaphone_shortcut: default_dictaphone_shortcut(),
         }
     }
 }
@@ -95,6 +103,7 @@ fn migrate_legacy_llm_endpoints(config: &mut AppConfig) -> bool {
                 base_url: inst.base_url,
                 api_key: inst.api_key,
                 model_override: None,
+                preferred_models: Vec::new(),
                 enabled: true,
                 timeout_ms: inst.timeout_ms.max(8_000),
             },
