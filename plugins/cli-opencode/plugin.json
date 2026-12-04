@@ -1,0 +1,18 @@
+{
+  "id": "cli-opencode",
+  "name": "OpenCode CLI",
+  "version": "1.0.0",
+  "author": "jezoock",
+  "description": "Utilise OpenCode CLI (`opencode run`) et ses modèles configurés localement sans passer par une API HTTP.",
+  "category": "llm_cli",
+  "install_hint": "Installe OpenCode (https://opencode.ai) et vérifie qu'il répond via `opencode --version`.",
+  "cli": {
+    "binary": "opencode",
+    "args": ["run"],
+    "model_flag": "--model",
+    "version_args": ["--version"],
+    "pass_prompt_via_stdin": true,
+    "default_model": "",
+    "timeout_ms": 120000
+  }
+}

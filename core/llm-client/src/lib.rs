@@ -3,14 +3,17 @@
 //! serveur de backup lorsque la réserve de tokens des modèles compétents est
 //! épuisée ou lorsque l'instance locale est indisponible.
 
+pub mod cli;
 pub mod config;
 pub mod router;
 pub mod types;
 pub mod usage;
 
+pub use cli::{probe_cli, run_cli_chat, strip_ansi, CliRuntimeConfig};
 pub use config::{
     CompetencyPolicy, EndpointSource, ExternalLlmSource, FailoverRouterConfig,
-    FreeLlmInstanceConfig, InstanceDiagnostic, NamedInstanceDiagnostic, RouterAvailability,
+    FreeLlmInstanceConfig, InstanceDiagnostic, LlmSourceKind, NamedInstanceDiagnostic,
+    RouterAvailability,
 };
 pub use router::{
     filter_competent_ready_models, has_competent_ready_models, should_failover_http, FreeLlmRouter,

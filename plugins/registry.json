@@ -1,0 +1,50 @@
+{
+  "registry_version": 1,
+  "plugins": [
+    {
+      "id": "cli-antigravity",
+      "name": "Antigravity CLI",
+      "version": "1.0.0",
+      "author": "jezoock",
+      "description": "Exécute les traitements IA via Antigravity CLI en local sans passer par une API.",
+      "category": "llm_cli",
+      "manifest_url": "https://raw.githubusercontent.com/jezoock/voice2Notes/main/plugins/cli-antigravity/plugin.json"
+    },
+    {
+      "id": "cli-gemini",
+      "name": "Gemini CLI",
+      "version": "1.0.0",
+      "author": "jezoock",
+      "description": "Exécute les traitements IA via Google Gemini CLI (`@google/gemini-cli`) sans clé API.",
+      "category": "llm_cli",
+      "manifest_url": "https://raw.githubusercontent.com/jezoock/voice2Notes/main/plugins/cli-gemini/plugin.json"
+    },
+    {
+      "id": "cli-claude",
+      "name": "Claude CLI",
+      "version": "1.0.0",
+      "author": "jezoock",
+      "description": "Exécute les traitements IA via Claude CLI (`claude -p`) localement sans API HTTP.",
+      "category": "llm_cli",
+      "manifest_url": "https://raw.githubusercontent.com/jezoock/voice2Notes/main/plugins/cli-claude/plugin.json"
+    },
+    {
+      "id": "cli-claude-code",
+      "name": "Claude Code",
+      "version": "1.0.0",
+      "author": "jezoock",
+      "description": "Exécute les traitements IA via Claude Code (`claude -p --output-format text`) avec ta session locale.",
+      "category": "llm_cli",
+      "manifest_url": "https://raw.githubusercontent.com/jezoock/voice2Notes/main/plugins/cli-claude-code/plugin.json"
+    },
+    {
+      "id": "cli-opencode",
+      "name": "OpenCode CLI",
+      "version": "1.0.0",
+      "author": "jezoock",
+      "description": "Exécute les traitements IA via OpenCode CLI (`opencode run`) sans API HTTP.",
+      "category": "llm_cli",
+      "manifest_url": "https://raw.githubusercontent.com/jezoock/voice2Notes/main/plugins/cli-opencode/plugin.json"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "id": "cli-gemini",
+  "name": "Gemini CLI",
+  "version": "1.0.0",
+  "author": "jezoock",
+  "description": "Utilise Google Gemini CLI (`@google/gemini-cli`) directement avec ton compte connecté, sans clé API HTTP.",
+  "category": "llm_cli",
+  "install_hint": "Installe Gemini CLI via `npm install -g @google/gemini-cli` puis connecte-toi avec `gemini`.",
+  "cli": {
+    "binary": "gemini",
+    "args": ["-p", ""],
+    "model_flag": "-m",
+    "version_args": ["--version"],
+    "pass_prompt_via_stdin": true,
+    "default_model": "",
+    "timeout_ms": 90000
+  }
+}

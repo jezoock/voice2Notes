@@ -1,0 +1,18 @@
+{
+  "id": "cli-antigravity",
+  "name": "Antigravity CLI",
+  "version": "1.0.0",
+  "author": "jezoock",
+  "description": "Utilise Antigravity en ligne de commande localement pour nettoyer, classer et interroger tes notes sans passer par une API HTTP.",
+  "category": "llm_cli",
+  "install_hint": "Assure-toi que la commande `antigravity` est installée et accessible dans ton PATH (ou renseigne son chemin complet).",
+  "cli": {
+    "binary": "antigravity",
+    "args": ["-p"],
+    "model_flag": "--model",
+    "version_args": ["--version"],
+    "pass_prompt_via_stdin": true,
+    "default_model": "",
+    "timeout_ms": 90000
+  }
+}

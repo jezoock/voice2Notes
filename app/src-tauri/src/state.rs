@@ -100,10 +100,17 @@ fn migrate_legacy_llm_endpoints(config: &mut AppConfig) -> bool {
             ExternalLlmSource {
                 id: id.to_string(),
                 name: name.to_string(),
+                kind: voice2notes_llm_client::LlmSourceKind::HttpApi,
                 base_url: inst.base_url,
                 api_key: inst.api_key,
                 model_override: None,
                 preferred_models: Vec::new(),
+                plugin_id: None,
+                cli_binary: None,
+                cli_args: Vec::new(),
+                cli_model_flag: None,
+                cli_version_args: Vec::new(),
+                cli_stdin: true,
                 enabled: true,
                 timeout_ms: inst.timeout_ms.max(8_000),
             },
@@ -165,6 +172,10 @@ impl AppState {
 
     pub fn captures_dir(&self) -> PathBuf {
         self.data_dir.join("captures")
+    }
+
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.data_dir.join("plugins")
     }
 
     pub fn freellmapi_dir(&self) -> PathBuf {
