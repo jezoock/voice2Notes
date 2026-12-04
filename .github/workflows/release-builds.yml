@@ -1,5 +1,8 @@
 name: Multi-Platform Release Builds (Android APK & Desktop)
 
+permissions:
+  contents: write
+
 on:
   push:
     tags:
@@ -20,12 +23,80 @@ on:
           - macos
 
 jobs:
+  plan:
+    name: Select Build Targets & Version
+    runs-on: ubuntu-latest
+    outputs:
+      desktop_matrix: ${{ steps.matrix.outputs.desktop_matrix }}
+      run_desktop: ${{ steps.matrix.outputs.run_desktop }}
+      run_android: ${{ steps.matrix.outputs.run_android }}
+      version: ${{ steps.matrix.outputs.version }}
+    steps:
+      - id: matrix
+        shell: bash
+        run: |
+          TARGET="${{ github.event_name == 'push' && 'all' || inputs.target || 'windows+android' }}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            VERSION="0.1.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          case "$TARGET" in
+            windows)
+              echo 'desktop_matrix=[{"platform":"windows-latest","args":""}]' >> "$GITHUB_OUTPUT"
+              echo 'run_desktop=true' >> "$GITHUB_OUTPUT"
+              echo 'run_android=false' >> "$GITHUB_OUTPUT"
+              ;;
+            windows+android)
+              echo 'desktop_matrix=[{"platform":"windows-latest","args":""}]' >> "$GITHUB_OUTPUT"
+              echo 'run_desktop=true' >> "$GITHUB_OUTPUT"
+              echo 'run_android=true' >> "$GITHUB_OUTPUT"
+              ;;
+            linux)
+              echo 'desktop_matrix=[{"platform":"ubuntu-24.04","args":""}]' >> "$GITHUB_OUTPUT"
+              echo 'run_desktop=true' >> "$GITHUB_OUTPUT"
+              echo 'run_android=false' >> "$GITHUB_OUTPUT"
+              ;;
+            macos)
+              echo 'desktop_matrix=[{"platform":"macos-latest","args":""}]' >> "$GITHUB_OUTPUT"
+              echo 'run_desktop=true' >> "$GITHUB_OUTPUT"
+              echo 'run_android=false' >> "$GITHUB_OUTPUT"
+              ;;
+            android)
+              echo 'desktop_matrix=[]' >> "$GITHUB_OUTPUT"
+              echo 'run_desktop=false' >> "$GITHUB_OUTPUT"
+              echo 'run_android=true' >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo 'desktop_matrix=[{"platform":"ubuntu-24.04","args":""},{"platform":"windows-latest","args":""},{"platform":"macos-latest","args":""}]' >> "$GITHUB_OUTPUT"
+              echo 'run_desktop=true' >> "$GITHUB_OUTPUT"
+              echo 'run_android=true' >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
   android-apk:
     name: Android APK (arm64-v8a)
-    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'windows+android' || inputs.target == 'android'
+    needs: [plan]
+    if: needs.plan.outputs.run_android == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Stamp release version (${{ needs.plan.outputs.version }})
+        run: |
+          VER="${{ needs.plan.outputs.version }}"
+          node -e "
+            const fs = require('fs');
+            for (const f of ['app/package.json', 'app/src-tauri/tauri.conf.json']) {
+              const j = JSON.parse(fs.readFileSync(f, 'utf8'));
+              j.version = '${VER}';
+              fs.writeFileSync(f, JSON.stringify(j, null, 2) + '\n');
+            }
+            const cargoPath = 'app/src-tauri/Cargo.toml';
+            const cargo = fs.readFileSync(cargoPath, 'utf8').replace(/^version = \".*\"/m, 'version = \"${VER}\"');
+            fs.writeFileSync(cargoPath, cargo);
+          "
 
       - uses: actions/setup-node@v4
         with:
@@ -136,40 +207,6 @@ jobs:
           path: dist-android/voice2notes-arm64-release-signed.apk
           if-no-files-found: error
 
-  plan:
-    name: Select Build Targets
-    runs-on: ubuntu-latest
-    outputs:
-      desktop_matrix: ${{ steps.matrix.outputs.desktop_matrix }}
-      run_desktop: ${{ steps.matrix.outputs.run_desktop }}
-    steps:
-      - id: matrix
-        shell: bash
-        run: |
-          TARGET="${{ github.event_name == 'push' && 'all' || inputs.target || 'windows+android' }}"
-          case "$TARGET" in
-            windows|windows+android)
-              echo 'desktop_matrix=[{"platform":"windows-latest","args":""}]' >> "$GITHUB_OUTPUT"
-              echo 'run_desktop=true' >> "$GITHUB_OUTPUT"
-              ;;
-            linux)
-              echo 'desktop_matrix=[{"platform":"ubuntu-24.04","args":""}]' >> "$GITHUB_OUTPUT"
-              echo 'run_desktop=true' >> "$GITHUB_OUTPUT"
-              ;;
-            macos)
-              echo 'desktop_matrix=[{"platform":"macos-latest","args":""}]' >> "$GITHUB_OUTPUT"
-              echo 'run_desktop=true' >> "$GITHUB_OUTPUT"
-              ;;
-            android)
-              echo 'desktop_matrix=[]' >> "$GITHUB_OUTPUT"
-              echo 'run_desktop=false' >> "$GITHUB_OUTPUT"
-              ;;
-            *)
-              echo 'desktop_matrix=[{"platform":"ubuntu-24.04","args":""},{"platform":"windows-latest","args":""},{"platform":"macos-latest","args":""}]' >> "$GITHUB_OUTPUT"
-              echo 'run_desktop=true' >> "$GITHUB_OUTPUT"
-              ;;
-          esac
-
   desktop-builds:
     name: Desktop (${{ matrix.platform }})
     needs: [plan]
@@ -185,6 +222,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      - name: Stamp release version (${{ needs.plan.outputs.version }})
+        shell: bash
+        run: |
+          VER="${{ needs.plan.outputs.version }}"
+          node -e "
+            const fs = require('fs');
+            for (const f of ['app/package.json', 'app/src-tauri/tauri.conf.json']) {
+              const j = JSON.parse(fs.readFileSync(f, 'utf8'));
+              j.version = '${VER}';
+              fs.writeFileSync(f, JSON.stringify(j, null, 2) + '\n');
+            }
+            const cargoPath = 'app/src-tauri/Cargo.toml';
+            const cargo = fs.readFileSync(cargoPath, 'utf8').replace(/^version = \".*\"/m, 'version = \"${VER}\"');
+            fs.writeFileSync(cargoPath, cargo);
+          "
 
       - name: Install Linux Tauri dependencies
         if: matrix.platform == 'ubuntu-24.04'
@@ -217,6 +270,31 @@ jobs:
         working-directory: app
         run: npx tauri build ${{ matrix.args }}
 
+      - name: Sign Windows installers (Authenticode, si certificat configuré)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_BASE64)) {
+            Write-Host "Aucun secret WINDOWS_CERTIFICATE_BASE64 défini — signature Authenticode ignorée."
+            exit 0
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP "v2n-codesign.pfx"
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) {
+            throw "signtool.exe introuvable dans Windows Kits"
+          }
+          $files = Get-ChildItem -Path "app/src-tauri/target/release/bundle" -Include *.exe,*.msi -Recurse
+          foreach ($f in $files) {
+            Write-Host "Signature Authenticode : $($f.FullName)"
+            & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_CERTIFICATE_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $f.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Échec signtool sur $($f.Name)" }
+          }
+          Remove-Item -Force $pfxPath -ErrorAction SilentlyContinue
+
       - name: Upload Desktop installer artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -228,3 +306,38 @@ jobs:
             app/src-tauri/target/release/bundle/**/*.exe
             app/src-tauri/target/release/bundle/**/*.dmg
           if-no-files-found: warn
+
+  publish-release:
+    name: Publish GitHub Release (In-App Updates)
+    needs: [plan, android-apk, desktop-builds]
+    if: always() && (needs.android-apk.result == 'success' || needs.desktop-builds.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded-artifacts
+
+      - name: Collect release assets & compute SHA256SUMS.txt
+        run: |
+          mkdir -p release-assets
+          find downloaded-artifacts -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.apk' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.dmg' \) -exec cp {} release-assets/ \;
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-assets
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Create or update GitHub Release v${{ needs.plan.outputs.version }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.plan.outputs.version }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "voice2Notes $TAG" \
+              --notes "Build automatique Windows & Android (commit \`${GITHUB_SHA::7}\`). Mise à jour en place disponible directement depuis Paramètres › Apparence & Voix." \
+              --latest
+          fi

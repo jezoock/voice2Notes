@@ -17,6 +17,7 @@ import type {
   FinishSessionResponse,
   GitCommitSummary,
   ImportedDocument,
+  InstallUpdateResult,
   InstanceDiagnostic,
   LlmProbeReport,
   LlmUsageSummary,
@@ -33,6 +34,7 @@ import type {
   SemanticSearchHit,
   StoreCaptureRequest,
   StoredCaptureReport,
+  UpdateInfo,
   UtteranceStepResponse,
   VaultAudioData,
   VaultEntry,
@@ -1110,5 +1112,41 @@ export async function parseUploadedDocument(
     cleaned_content: stripped || content.trim(),
     removed_chrome_blocks: stripped.length < content.trim().length ? 1 : 0,
     summary: `Document importé (${(stripped || content.trim()).length} car.)`,
+  };
+}
+
+export async function checkAppUpdate(): Promise<UpdateInfo> {
+  if (isTauriRuntime()) {
+    return invoke<UpdateInfo>('check_app_update');
+  }
+  return {
+    current_version: '0.1.0-demo',
+    latest_version: '0.1.0-demo',
+    update_available: false,
+    release_url: 'https://github.com/jezoock/voice2Notes/releases',
+    release_notes: '',
+    asset_name: null,
+    asset_url: null,
+    asset_size: null,
+    sha256: null,
+  };
+}
+
+export async function installAppUpdate(
+  assetUrl: string,
+  assetName: string,
+  expectedSha256: string | null,
+): Promise<InstallUpdateResult> {
+  if (isTauriRuntime()) {
+    return invoke<InstallUpdateResult>('install_app_update', {
+      assetUrl,
+      assetName,
+      expectedSha256,
+    });
+  }
+  return {
+    action: 'downloaded',
+    file_path: null,
+    message: 'Mode démo navigateur : aucune installation effectuée.',
   };
 }

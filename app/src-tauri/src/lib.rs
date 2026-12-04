@@ -2,6 +2,7 @@ mod commands;
 mod docker_freellmapi;
 mod document_import;
 mod state;
+mod updater;
 
 use state::AppState;
 use tauri::Manager;
@@ -254,6 +255,8 @@ pub fn run() {
             commands::get_app_status,
             commands::get_config,
             commands::save_config,
+            commands::check_app_update,
+            commands::install_app_update,
             commands::probe_llm_instances,
             commands::probe_single_llm_source,
             commands::parse_voice_utterance_preview,

@@ -115,6 +115,7 @@ export class V2nDictaphone {
   // État mode Audio
   @State() session: DictationSession | null = null;
   @State() isRecording = false;
+  @State() livePartialTranscript = '';
   @State() analyzing = false;
   @State() lastError: string | null = null;
   @State() captured: CapturedDraft | null = null;
@@ -213,9 +214,17 @@ export class V2nDictaphone {
       }
 
       this.nativeListeners = await subscribeNativeVoiceEvents({
+        onAudioLevel: (ev) => {
+          this.updateMeter(ev.level ?? 0);
+        },
         onUtterance: (ev) => {
-          if (ev.isFinal && ev.text.trim()) {
-            void this.handleFeedUtterance(ev.text);
+          const clean = ev.text.trim();
+          if (!clean) return;
+          if (ev.isFinal) {
+            this.livePartialTranscript = '';
+            void this.handleFeedUtterance(clean);
+          } else {
+            this.livePartialTranscript = clean;
           }
         },
         onStateChanged: (ev) => {
@@ -353,10 +362,15 @@ export class V2nDictaphone {
     sizeBytes: number;
   }): Promise<void> {
     const themes = await refreshThemes();
-    const rawTranscript = (this.session?.segments ?? [])
+    const parts = (this.session?.segments ?? [])
       .map((s) => s.text.trim())
-      .filter(Boolean)
-      .join('\n');
+      .filter(Boolean);
+    if (this.livePartialTranscript.trim()) {
+      const partial = this.livePartialTranscript.trim();
+      if (!parts.includes(partial)) parts.push(partial);
+      this.livePartialTranscript = '';
+    }
+    const rawTranscript = parts.join('\n');
 
     if (!opts.audioFilePath && !rawTranscript) {
       this.session = null;
@@ -548,6 +562,7 @@ export class V2nDictaphone {
     }
 
     this.lastError = null;
+    this.livePartialTranscript = '';
     this.revokePreview(this.captured);
     this.captured = null;
 
@@ -1387,6 +1402,11 @@ export class V2nDictaphone {
               <div class="v2n-mic-meter" aria-label="Niveau sonore du microphone">
                 <div class="v2n-mic-meter__fill" ref={(el) => (this.meterFillEl = el)}></div>
               </div>
+              {this.livePartialTranscript && (
+                <p class="v2n-muted" aria-live="polite">
+                  {this.livePartialTranscript}
+                </p>
+              )}
               <ds-trigger
                 target="#v2n-dictaphone"
                 action="toggleRecord"

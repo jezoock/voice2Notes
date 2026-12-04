@@ -1544,3 +1544,22 @@ fn encode_base64(bytes: &[u8]) -> String {
     }
     out
 }
+
+// ============================================================================
+// Mises à jour in-app (Windows & Android) via GitHub Releases
+// ============================================================================
+
+#[tauri::command]
+pub async fn check_app_update() -> Result<crate::updater::UpdateInfo, String> {
+    crate::updater::check_for_update().await
+}
+
+#[tauri::command]
+pub async fn install_app_update(
+    app: tauri::AppHandle,
+    asset_url: String,
+    asset_name: String,
+    expected_sha256: Option<String>,
+) -> Result<crate::updater::InstallUpdateResult, String> {
+    crate::updater::download_and_install_update(&app, asset_url, asset_name, expected_sha256).await
+}

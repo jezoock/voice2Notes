@@ -5,8 +5,10 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import app.tauri.PermissionState
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -16,6 +18,7 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.io.File
 
 @InvokeArg
 class StartListeningArgs {
@@ -39,6 +42,11 @@ class OpenShortcutSettingsArgs {
 class SpeakTextArgs {
     var text: String = ""
     var language: String = "fr"
+}
+
+@InvokeArg
+class InstallApkArgs {
+    var apkPath: String = ""
 }
 
 @TauriPlugin(
@@ -165,6 +173,50 @@ class VoiceRecorderPlugin(private val activity: Activity) : Plugin(activity), Vo
         invoke.resolve(JSObject().apply { put("ok", true) })
     }
 
+    @Command
+    fun installApk(invoke: Invoke) {
+        val args = invoke.parseArgs(InstallApkArgs::class.java)
+        val apkFile = File(args.apkPath)
+        if (!apkFile.exists() || apkFile.length() == 0L) {
+            invoke.reject("Fichier APK introuvable : ${args.apkPath}")
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !activity.packageManager.canRequestPackageInstalls()
+        ) {
+            try {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${activity.packageName}")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(settingsIntent)
+            } catch (_: Throwable) {
+            }
+            invoke.reject("Autorise « Installer des applis inconnues » pour voice2Notes puis relance la mise à jour.")
+            return
+        }
+
+        try {
+            val contentUri = FileProvider.getUriForFile(
+                activity,
+                "${activity.packageName}.v2n.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activity.startActivity(installIntent)
+            invoke.resolve(JSObject().apply { put("ok", true) })
+        } catch (err: Throwable) {
+            invoke.reject("Impossible de lancer l'installation APK : ${err.message}")
+        }
+    }
+
     override fun onUtterance(text: String, isFinal: Boolean) {
         val payload = JSObject().apply {
             put("text", text)
@@ -179,6 +231,13 @@ class VoiceRecorderPlugin(private val activity: Activity) : Plugin(activity), Vo
             put("audioFilePath", audioFilePath)
         }
         trigger("recordingStateChanged", payload)
+    }
+
+    override fun onAudioLevel(level: Float) {
+        val payload = JSObject().apply {
+            put("level", level.toDouble())
+        }
+        trigger("audioLevel", payload)
     }
 
     private fun buildStatusObject(listening: Boolean): JSObject {

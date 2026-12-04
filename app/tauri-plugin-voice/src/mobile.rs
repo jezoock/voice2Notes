@@ -70,4 +70,13 @@ impl<R: Runtime> Voice<R> {
             .run_mobile_plugin("speakText", payload)
             .map_err(Into::into)
     }
+
+    pub fn install_apk(
+        &self,
+        payload: crate::models::InstallApkRequest,
+    ) -> crate::Result<AckResponse> {
+        self.0
+            .run_mobile_plugin("installApk", payload)
+            .map_err(Into::into)
+    }
 }

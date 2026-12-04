@@ -23,11 +23,8 @@ import java.io.File
 
 /**
  * Service Android de premier plan (`microphone`) assurant l'enregistrement audio
- * continu et silencieux (AAC-M4A ~240 Ko/min, zéro bip système) même écran éteint.
- *
- * Un mode optionnel `enableLiveStt` permet d'utiliser `SpeechRecognizer` (sans
- * ouvrir simultanément `MediaRecorder` pour éviter les conflits micro et les bips
- * en boucle toutes les 3 secondes).
+ * continu (AAC-M4A ~240 Ko/min) et la transcription locale (`SpeechRecognizer`),
+ * avec remontée en temps réel du niveau micro (`audioLevel`) vers la WebView.
  */
 class VoiceForegroundService : Service() {
 
@@ -42,6 +39,7 @@ class VoiceForegroundService : Service() {
         private const val NOTIFICATION_ID = 4201
         private const val MAX_WAKELOCK_MS = 15 * 60 * 1000L
         private const val MAX_CONSECUTIVE_STT_ERRORS = 3
+        private const val AMPLITUDE_POLL_MS = 80L
 
         @Volatile
         private var activeInstance: VoiceForegroundService? = null
@@ -97,7 +95,33 @@ class VoiceForegroundService : Service() {
     private var consecutiveSttErrors = 0
 
     @Volatile
+    private var lastPartialText: String? = null
+
+    @Volatile
     private var active = false
+
+    private val amplitudePoller = object : Runnable {
+        override fun run() {
+            if (!active) return
+            val amp = synchronized(stateLock) {
+                try {
+                    mediaRecorder?.maxAmplitude ?: 0
+                } catch (_: Throwable) {
+                    0
+                }
+            }
+            if (mediaRecorder != null) {
+                // Normalisation logarithmique douce pour un VU-mètre réactif à la voix.
+                val normalized = if (amp <= 0) {
+                    0f
+                } else {
+                    (Math.sqrt((amp.toDouble() / 18_000.0).coerceIn(0.0, 1.0))).toFloat()
+                }
+                VoiceEventBus.emitAudioLevel(normalized)
+                mainHandler.postDelayed(this, AMPLITUDE_POLL_MS)
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -124,6 +148,7 @@ class VoiceForegroundService : Service() {
             active = true
             activeInstance = this
             consecutiveSttErrors = 0
+            lastPartialText = null
             currentLanguage = normalizeLocale(language)
             currentAudioFile = null
             VoiceEventBus.lastAudioPath = null
@@ -144,7 +169,7 @@ class VoiceForegroundService : Service() {
 
         acquireWakeLock()
 
-        // Règle stricte anti-conflit matériel micro : jamais MediaRecorder et SpeechRecognizer en même temps.
+        // Règle anti-conflit micro : jamais MediaRecorder et SpeechRecognizer simultanément.
         if (enableLiveStt && SpeechRecognizer.isRecognitionAvailable(this)) {
             mainHandler.post { startSpeechLoop() }
         } else if (recordAudio) {
@@ -158,14 +183,24 @@ class VoiceForegroundService : Service() {
     /** Arrêt idempotent, synchrone et garanti sans fuite de ressources micro. */
     fun stopDictaphoneSync(): String? {
         val wasActive: Boolean
+        val pendingPartial: String?
         synchronized(stateLock) {
             wasActive = active
             active = false
+            pendingPartial = lastPartialText
+            lastPartialText = null
             if (activeInstance === this) {
                 activeInstance = null
             }
         }
         mainHandler.removeCallbacksAndMessages(null)
+        VoiceEventBus.emitAudioLevel(0f)
+
+        // Préserve la dernière phrase en cours de reconnaissance si l'utilisateur arrête avant le silence final.
+        if (!pendingPartial.isNullOrBlank()) {
+            VoiceEventBus.emitUtterance(pendingPartial, true)
+        }
+
         if (Looper.myLooper() == Looper.getMainLooper()) {
             destroySpeechRecognizer()
         } else {
@@ -188,16 +223,36 @@ class VoiceForegroundService : Service() {
     }
 
     private fun startSpeechLoop() {
-        if (!active || !SpeechRecognizer.isRecognitionAvailable(this)) return
+        if (!active) return
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            if (mediaRecorder == null) startCompactAudioRecording()
+            return
+        }
         destroySpeechRecognizer()
 
-        val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+        val recognizer = try {
+            SpeechRecognizer.createSpeechRecognizer(this)
+        } catch (_: Throwable) {
+            if (active && mediaRecorder == null) startCompactAudioRecording()
+            return
+        }
+
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) = Unit
             override fun onBeginningOfSpeech() = Unit
-            override fun onRmsChanged(rmsdB: Float) = Unit
+
+            override fun onRmsChanged(rmsdB: Float) {
+                if (!active) return
+                // SpeechRecognizer renvoie typiquement [-2 dB .. 12 dB].
+                val level = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                VoiceEventBus.emitAudioLevel(level)
+            }
+
             override fun onBufferReceived(buffer: ByteArray?) = Unit
-            override fun onEndOfSpeech() = Unit
+            override fun onEndOfSpeech() {
+                VoiceEventBus.emitAudioLevel(0f)
+            }
+
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
 
             override fun onPartialResults(partialResults: Bundle?) {
@@ -205,39 +260,47 @@ class VoiceForegroundService : Service() {
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
                 if (!best.isNullOrBlank()) {
+                    lastPartialText = best
                     VoiceEventBus.emitUtterance(best, false)
                 }
             }
 
             override fun onResults(results: Bundle?) {
                 consecutiveSttErrors = 0
+                lastPartialText = null
                 val best = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
                 if (!best.isNullOrBlank()) {
                     VoiceEventBus.emitUtterance(best, true)
                 }
-                scheduleRestart(400L)
+                scheduleRestart(250L)
             }
 
             override fun onError(error: Int) {
                 if (!active) return
-                // Erreurs fatales : ne jamais relancer en boucle (évite le bip toutes les 3s).
+                VoiceEventBus.emitAudioLevel(0f)
+                val pending = lastPartialText
+                if (!pending.isNullOrBlank()) {
+                    lastPartialText = null
+                    VoiceEventBus.emitUtterance(pending, true)
+                }
+                // Erreurs matérielles / service absent : bascule immédiate sur MediaRecorder.
                 val fatal = error == SpeechRecognizer.ERROR_AUDIO ||
                     error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
                     error == SpeechRecognizer.ERROR_CLIENT ||
                     error == SpeechRecognizer.ERROR_NETWORK ||
-                    error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                    error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
+                    error == SpeechRecognizer.ERROR_SERVER
                 consecutiveSttErrors += 1
                 if (fatal || consecutiveSttErrors >= MAX_CONSECUTIVE_STT_ERRORS) {
                     destroySpeechRecognizer()
-                    // Bascule silencieusement vers MediaRecorder pour ne pas perdre la dictée.
                     if (active && mediaRecorder == null) {
                         startCompactAudioRecording()
                     }
                     return
                 }
-                val delayMs = 1_500L * consecutiveSttErrors
+                val delayMs = 450L * consecutiveSttErrors
                 scheduleRestart(delayMs)
             }
         })
@@ -247,13 +310,20 @@ class VoiceForegroundService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, currentLanguage)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 10_000L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 10_000L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 8_000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2_500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2_000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1_500L)
         }
 
         speechRecognizer = recognizer
-        recognizer.startListening(recognizerIntent)
+        try {
+            recognizer.startListening(recognizerIntent)
+        } catch (_: Throwable) {
+            destroySpeechRecognizer()
+            if (active && mediaRecorder == null) {
+                startCompactAudioRecording()
+            }
+        }
     }
 
     private fun scheduleRestart(delayMs: Long) {
@@ -274,7 +344,7 @@ class VoiceForegroundService : Service() {
         speechRecognizer = null
     }
 
-    /** Enregistrement audio AAC-M4A silencieux et continu (~240 Ko/min), prêt pour Whisper/stockage. */
+    /** Enregistrement audio AAC-M4A silencieux et continu (~240 Ko/min) avec VU-mètre temps réel. */
     private fun startCompactAudioRecording() {
         synchronized(stateLock) {
             if (mediaRecorder != null) return
@@ -300,6 +370,7 @@ class VoiceForegroundService : Service() {
                 mediaRecorder = recorder
                 currentAudioFile = outFile
                 VoiceEventBus.lastAudioPath = outFile.absolutePath
+                mainHandler.postDelayed(amplitudePoller, AMPLITUDE_POLL_MS)
             } catch (_: Throwable) {
                 currentAudioFile = null
                 VoiceEventBus.lastAudioPath = null
@@ -320,7 +391,6 @@ class VoiceForegroundService : Service() {
                 try {
                     recorder.stop()
                 } catch (_: Throwable) {
-                    // Si l'enregistrement a duré < 300ms, MediaRecorder.stop() peut lever RuntimeException.
                     currentAudioFile?.delete()
                     currentAudioFile = null
                 }

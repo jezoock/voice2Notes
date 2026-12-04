@@ -61,4 +61,11 @@ impl<R: Runtime> Voice<R> {
     ) -> crate::Result<AckResponse> {
         Ok(AckResponse { ok: false })
     }
+
+    pub fn install_apk(
+        &self,
+        _payload: crate::models::InstallApkRequest,
+    ) -> crate::Result<AckResponse> {
+        Ok(AckResponse { ok: false })
+    }
 }

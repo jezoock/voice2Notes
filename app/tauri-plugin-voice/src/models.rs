@@ -60,3 +60,9 @@ pub struct SpeakTextRequest {
     pub text: String,
     pub language: String,
 }
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallApkRequest {
+    pub apk_path: String,
+}

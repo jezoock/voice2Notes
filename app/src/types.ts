@@ -514,3 +514,21 @@ export interface DockerActionReport {
   output: string;
   updated_config: AppConfig | null;
 }
+
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  release_notes: string;
+  asset_name: string | null;
+  asset_url: string | null;
+  asset_size: number | null;
+  sha256: string | null;
+}
+
+export interface InstallUpdateResult {
+  action: 'windows_installer_launched' | 'android_install_apk' | 'downloaded' | string;
+  file_path: string | null;
+  message: string;
+}
