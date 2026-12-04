@@ -19,7 +19,7 @@
     <application>
         <!-- Partage sécurisé de l'APK téléchargé pour la mise à jour en place -->
         <provider
-            android:name="androidx.core.content.FileProvider"
+            android:name=".VoiceUpdateFileProvider"
             android:authorities="${applicationId}.v2n.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
