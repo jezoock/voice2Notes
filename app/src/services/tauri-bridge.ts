@@ -25,7 +25,12 @@ import type {
   SyncReport,
   NoteDocument,
   NoteFrontmatter,
+  CliPluginSpec,
+  InstalledPlugin,
   PendingProposalBundle,
+  PluginCatalogEntry,
+  PluginManifest,
+  PluginsOverview,
   ProposalPreview,
   SavedAudioCapture,
   SearchHit,
@@ -236,6 +241,17 @@ export async function probeSingleLlmSource(
 ): Promise<InstanceDiagnostic> {
   if (isTauriRuntime()) {
     return invoke<InstanceDiagnostic>('probe_single_llm_source', { source });
+  }
+  if (source.kind === 'cli_plugin') {
+    const ok = Boolean(source.cli_binary?.trim());
+    return {
+      reachable: ok,
+      competent_ready: ok,
+      total_ready_models: ok ? 1 : 0,
+      competent_ready_models: ok ? [`cli:${source.cli_binary}`] : [],
+      available_models: ok ? [`cli:${source.cli_binary}`] : [],
+      error: ok ? null : 'Binaire CLI non renseigné',
+    };
   }
   return {
     reachable: Boolean(source.base_url.trim()),
@@ -1150,3 +1166,220 @@ export async function installAppUpdate(
     message: 'Mode démo navigateur : aucune installation effectuée.',
   };
 }
+
+// ============================================================================
+// Gestionnaire de plugins (Catalogue, Installation, Config, Test, Suppression)
+// ============================================================================
+
+const DEMO_PLUGIN_MANIFESTS: PluginManifest[] = [
+  {
+    id: 'cli-antigravity',
+    name: 'Antigravity CLI',
+    version: '1.0.0',
+    author: 'voice2Notes',
+    description: 'Exécute les requêtes IA via le CLI Antigravity sans passer par une API HTTP.',
+    category: 'llm_cli',
+    install_hint: 'Installe le CLI Antigravity et vérifie qu’il est accessible dans le PATH.',
+    cli: {
+      binary: 'antigravity',
+      args: ['-p'],
+      model_flag: '--model',
+      version_args: ['--version'],
+      pass_prompt_via_stdin: true,
+      default_model: '',
+      timeout_ms: 90000,
+    },
+  },
+  {
+    id: 'cli-gemini',
+    name: 'Gemini CLI',
+    version: '1.0.0',
+    author: 'voice2Notes',
+    description: 'Utilise le CLI officiel Google Gemini (gemini) localement sans clé API HTTP.',
+    category: 'llm_cli',
+    install_hint: 'npm install -g @google/gemini-cli && gemini',
+    cli: {
+      binary: 'gemini',
+      args: ['-p', ''],
+      model_flag: '-m',
+      version_args: ['--version'],
+      pass_prompt_via_stdin: true,
+      default_model: '',
+      timeout_ms: 90000,
+    },
+  },
+  {
+    id: 'cli-claude',
+    name: 'Claude CLI',
+    version: '1.0.0',
+    author: 'voice2Notes',
+    description: 'Appelle Claude en ligne de commande (claude -p) sans passer par une API HTTP.',
+    category: 'llm_cli',
+    install_hint: 'npm install -g @anthropic-ai/claude-code && claude login',
+    cli: {
+      binary: 'claude',
+      args: ['-p'],
+      model_flag: '--model',
+      version_args: ['--version'],
+      pass_prompt_via_stdin: true,
+      default_model: '',
+      timeout_ms: 90000,
+    },
+  },
+  {
+    id: 'cli-claude-code',
+    name: 'Claude Code CLI',
+    version: '1.0.0',
+    author: 'voice2Notes',
+    description: 'Utilise Claude Code en mode headless texte (--output-format text --no-session-persistence).',
+    category: 'llm_cli',
+    install_hint: 'npm install -g @anthropic-ai/claude-code && claude login',
+    cli: {
+      binary: 'claude',
+      args: ['-p', '--output-format', 'text', '--no-session-persistence'],
+      model_flag: '--model',
+      version_args: ['--version'],
+      pass_prompt_via_stdin: true,
+      default_model: '',
+      timeout_ms: 90000,
+    },
+  },
+  {
+    id: 'cli-opencode',
+    name: 'OpenCode CLI',
+    version: '1.0.0',
+    author: 'voice2Notes',
+    description: 'Exécute les prompts IA via OpenCode CLI (opencode run) sans passer par une API HTTP.',
+    category: 'llm_cli',
+    install_hint: 'npm install -g opencode-ai',
+    cli: {
+      binary: 'opencode',
+      args: ['run'],
+      model_flag: '--model',
+      version_args: ['--version'],
+      pass_prompt_via_stdin: true,
+      default_model: '',
+      timeout_ms: 90000,
+    },
+  },
+];
+
+const demoInstalledPlugins = new Map<string, InstalledPlugin>();
+
+function syncDemoCliSource(manifest: PluginManifest, enabled: boolean): void {
+  if (!manifest.cli) return;
+  const sourceId = `plugin-${manifest.id}`;
+  const list = [...(demoConfig.llm.external_sources ?? [])];
+  const idx = list.findIndex((s) => s.plugin_id === manifest.id || s.id === sourceId);
+  const entry: ExternalLlmSource = {
+    id: sourceId,
+    name: manifest.name,
+    kind: 'cli_plugin',
+    base_url: '',
+    api_key: '',
+    model_override: manifest.cli.default_model.trim() || null,
+    preferred_models: idx >= 0 ? list[idx].preferred_models ?? [] : [],
+    plugin_id: manifest.id,
+    cli_binary: manifest.cli.binary,
+    cli_args: [...manifest.cli.args],
+    cli_model_flag: manifest.cli.model_flag,
+    cli_version_args: [...manifest.cli.version_args],
+    cli_stdin: manifest.cli.pass_prompt_via_stdin,
+    enabled,
+    timeout_ms: manifest.cli.timeout_ms,
+  };
+  if (idx >= 0) list[idx] = entry;
+  else list.push(entry);
+  demoConfig.llm.external_sources = list;
+}
+
+export async function pluginsGetOverview(): Promise<PluginsOverview> {
+  if (isTauriRuntime()) {
+    return invoke<PluginsOverview>('plugins_get_overview');
+  }
+  const catalog: PluginCatalogEntry[] = DEMO_PLUGIN_MANIFESTS.map((m) => {
+    const inst = demoInstalledPlugins.get(m.id);
+    return {
+      id: m.id,
+      name: m.name,
+      version: m.version,
+      author: m.author,
+      description: m.description,
+      category: m.category,
+      manifest_url: `https://raw.githubusercontent.com/jezoock/voice2Notes/main/plugins/${m.id}/plugin.json`,
+      installed: Boolean(inst),
+      installed_version: inst?.manifest.version ?? null,
+      install_hint: m.install_hint,
+      default_binary: m.cli?.binary ?? null,
+    };
+  });
+  return {
+    installed: [...demoInstalledPlugins.values()].map((p) => structuredClone(p)),
+    catalog,
+    registry_online: false,
+  };
+}
+
+export async function pluginsInstall(idOrUrl: string): Promise<InstalledPlugin> {
+  if (isTauriRuntime()) {
+    return invoke<InstalledPlugin>('plugins_install', { idOrUrl });
+  }
+  const manifest = DEMO_PLUGIN_MANIFESTS.find((m) => m.id === idOrUrl.trim());
+  if (!manifest) {
+    throw new Error(`Plugin « ${idOrUrl} » introuvable en mode aperçu.`);
+  }
+  const installed: InstalledPlugin = {
+    manifest: structuredClone(manifest),
+    enabled: true,
+    installed_at: String(Math.floor(Date.now() / 1000)),
+    source_url: null,
+    linked_source_id: manifest.cli ? `plugin-${manifest.id}` : null,
+  };
+  demoInstalledPlugins.set(manifest.id, installed);
+  syncDemoCliSource(installed.manifest, true);
+  return structuredClone(installed);
+}
+
+export async function pluginsUninstall(pluginId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('plugins_uninstall', { pluginId });
+    return;
+  }
+  demoInstalledPlugins.delete(pluginId);
+  demoConfig.llm.external_sources = (demoConfig.llm.external_sources ?? []).filter(
+    (s) => s.plugin_id !== pluginId && s.id !== `plugin-${pluginId}`,
+  );
+}
+
+export async function pluginsUpdateConfig(
+  pluginId: string,
+  enabled: boolean,
+  cli: CliPluginSpec | null,
+): Promise<InstalledPlugin> {
+  if (isTauriRuntime()) {
+    return invoke<InstalledPlugin>('plugins_update_config', { pluginId, enabled, cli });
+  }
+  const existing = demoInstalledPlugins.get(pluginId);
+  if (!existing) throw new Error(`Plugin « ${pluginId} » introuvable.`);
+  existing.enabled = enabled;
+  if (cli) existing.manifest.cli = structuredClone(cli);
+  syncDemoCliSource(existing.manifest, enabled);
+  return structuredClone(existing);
+}
+
+export async function pluginsTest(pluginId: string): Promise<InstanceDiagnostic> {
+  if (isTauriRuntime()) {
+    return invoke<InstanceDiagnostic>('plugins_test', { pluginId });
+  }
+  const existing = demoInstalledPlugins.get(pluginId);
+  const bin = existing?.manifest.cli?.binary ?? pluginId;
+  return {
+    reachable: true,
+    competent_ready: true,
+    total_ready_models: 1,
+    competent_ready_models: [`cli:${bin}`],
+    available_models: [`cli:${bin}`],
+    error: null,
+  };
+}
+

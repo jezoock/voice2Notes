@@ -1,3 +1,4 @@
+use crate::cli::{probe_cli, run_cli_chat, CliRuntimeConfig};
 use crate::config::{
     CompetencyPolicy, EndpointSource, FailoverRouterConfig, FreeLlmInstanceConfig,
     InstanceDiagnostic, NamedInstanceDiagnostic, RouterAvailability,
@@ -36,6 +37,9 @@ pub enum LlmError {
 
     #[error("réponse JSON invalide : {0}")]
     InvalidResponse(String),
+
+    #[error("erreur CLI local : {0}")]
+    CliExecution(String),
 
     #[error("erreur réseau : {0}")]
     Network(#[from] reqwest::Error),
@@ -183,7 +187,7 @@ impl FreeLlmRouter {
             targets.push((backup.clone(), None, Vec::new()));
         }
         for ext in &self.config.external_sources {
-            if ext.enabled && !ext.base_url.trim().is_empty() {
+            if ext.enabled && !ext.is_cli() && !ext.base_url.trim().is_empty() {
                 let override_model = ext
                     .model_override
                     .as_deref()
@@ -321,15 +325,38 @@ impl FreeLlmRouter {
         }
     }
 
-    /// Sonde toutes les sources externes configurées.
+    /// Sonde une source individuelle (API HTTP ou plugin CLI local).
+    pub async fn probe_source(&self, ext: &crate::config::ExternalLlmSource) -> InstanceDiagnostic {
+        if !ext.enabled {
+            return InstanceDiagnostic {
+                reachable: false,
+                competent_ready: false,
+                total_ready_models: 0,
+                competent_ready_models: Vec::new(),
+                available_models: Vec::new(),
+                error: Some("source désactivée".to_string()),
+            };
+        }
+        if let Some(cli_cfg) = ext.to_cli_config() {
+            return probe_cli(&cli_cfg).await;
+        }
+        self.probe_instance(&ext.to_instance_config()).await
+    }
+
+    /// Sonde toutes les sources configurées (API HTTP et plugins CLI).
     pub async fn probe_external_sources(&self) -> Vec<NamedInstanceDiagnostic> {
         let mut results = Vec::with_capacity(self.config.external_sources.len());
         for ext in &self.config.external_sources {
-            let diagnostic = self.probe_instance(&ext.to_instance_config()).await;
+            let diagnostic = self.probe_source(ext).await;
+            let label = if ext.is_cli() {
+                format!("cli://{}", ext.cli_binary.as_deref().unwrap_or(""))
+            } else {
+                ext.base_url.clone()
+            };
             results.push(NamedInstanceDiagnostic {
                 id: ext.id.clone(),
                 name: ext.name.clone(),
-                base_url: ext.base_url.clone(),
+                base_url: label,
                 diagnostic,
             });
         }
@@ -389,23 +416,88 @@ impl FreeLlmRouter {
         chain
     }
 
-    /// Exécute une complétion chat en essayant chaque source dans l'ordre défini par
-    /// l'utilisateur (et, pour chaque source, ses modèles préférés dans l'ordre) ; toute
-    /// erreur (réseau, HTTP, réponse invalide) bascule sur le modèle ou la source suivante.
+    /// Exécute une complétion chat en essayant chaque source (API HTTP ou plugin CLI)
+    /// dans l'ordre défini par l'utilisateur (et ses modèles préférés dans l'ordre) ; toute
+    /// erreur bascule automatiquement sur le modèle ou la source suivante.
     pub async fn chat_completions(
         &self,
         request: &ChatCompletionRequest,
     ) -> Result<RoutedCompletion, LlmError> {
-        let chain = self.ordered_chain();
+        enum ChatTarget {
+            Http(FreeLlmInstanceConfig, EndpointSource, String),
+            Cli(CliRuntimeConfig, String),
+        }
+
+        let mut chain: Vec<(ChatTarget, Option<String>, Vec<String>)> = Vec::new();
+        let primary = &self.config.primary_local;
+        if primary.enabled && !primary.base_url.trim().is_empty() {
+            chain.push((
+                ChatTarget::Http(
+                    primary.clone(),
+                    EndpointSource::PrimaryLocal,
+                    primary.base_url.clone(),
+                ),
+                None,
+                Vec::new(),
+            ));
+        }
+        if let Some(backup) = self
+            .config
+            .backup_server
+            .as_ref()
+            .filter(|b| b.enabled && !b.base_url.trim().is_empty())
+        {
+            chain.push((
+                ChatTarget::Http(
+                    backup.clone(),
+                    EndpointSource::BackupServer,
+                    backup.base_url.clone(),
+                ),
+                None,
+                Vec::new(),
+            ));
+        }
+        for ext in &self.config.external_sources {
+            if !ext.enabled {
+                continue;
+            }
+            let override_model = ext
+                .model_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(ToString::to_string);
+            let preferred: Vec<String> = ext
+                .preferred_models
+                .iter()
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty())
+                .collect();
+            if let Some(cli_cfg) = ext.to_cli_config() {
+                let label = format!("cli:{}", cli_cfg.binary);
+                chain.push((ChatTarget::Cli(cli_cfg, label), override_model, preferred));
+            } else if !ext.base_url.trim().is_empty() {
+                chain.push((
+                    ChatTarget::Http(
+                        ext.to_instance_config(),
+                        EndpointSource::BackupServer,
+                        ext.base_url.clone(),
+                    ),
+                    override_model,
+                    preferred,
+                ));
+            }
+        }
+
         if chain.is_empty() {
             return Err(LlmError::InvalidConfig(
-                "aucune source IA configurée (Paramètres › Sources)".to_string(),
+                "aucune source IA configurée (Paramètres › Sources ou Plugins)".to_string(),
             ));
         }
 
         let mut errors: Vec<String> = Vec::new();
         let mut failed_before = false;
-        for (target, source, model_override, preferred_models) in chain {
+        for (target, model_override, preferred_models) in chain {
             let models_to_try: Vec<Option<String>> = if !preferred_models.is_empty() {
                 preferred_models.into_iter().map(Some).collect()
             } else {
@@ -414,7 +506,7 @@ impl FreeLlmRouter {
 
             for chosen_model in models_to_try {
                 let effective_req;
-                let req_ref = if let Some(overridden) = chosen_model {
+                let req_ref = if let Some(overridden) = chosen_model.clone() {
                     let mut cloned = request.clone();
                     cloned.model = overridden;
                     effective_req = cloned;
@@ -422,7 +514,21 @@ impl FreeLlmRouter {
                 } else {
                     request
                 };
-                match self.send_chat(&target, source, req_ref).await {
+
+                let (call_res, ep_source, target_label) = match &target {
+                    ChatTarget::Http(inst, src, label) => (
+                        self.send_chat(inst, *src, req_ref).await,
+                        *src,
+                        label.as_str(),
+                    ),
+                    ChatTarget::Cli(cli_cfg, label) => (
+                        run_cli_chat(cli_cfg, req_ref, chosen_model.as_deref()).await,
+                        EndpointSource::BackupServer,
+                        label.as_str(),
+                    ),
+                };
+
+                match call_res {
                     Ok(result) => {
                         if failed_before {
                             if let Some(store) = &self.usage_store {
@@ -439,10 +545,10 @@ impl FreeLlmRouter {
                                 LlmError::UpstreamHttp { status, body, .. }
                                     if *status == 429 || body.to_lowercase().contains("quota")
                             );
-                            store.record_error(source, &req_ref.model, quota);
+                            store.record_error(ep_source, &req_ref.model, quota);
                         }
-                        tracing::warn!(%err, url = %target.base_url, model = %req_ref.model, "modèle/source IA en échec, bascule");
-                        errors.push(format!("{} [{}] : {err}", target.base_url, req_ref.model));
+                        tracing::warn!(%err, target = %target_label, model = %req_ref.model, "modèle/source IA en échec, bascule");
+                        errors.push(format!("{target_label} [{}] : {err}", req_ref.model));
                         failed_before = true;
                     }
                 }

@@ -23,13 +23,22 @@ export interface CompetencyPolicy {
   min_ready_models: number;
 }
 
+export type LlmSourceKind = 'http_api' | 'cli_plugin';
+
 export interface ExternalLlmSource {
   id: string;
   name: string;
+  kind?: LlmSourceKind;
   base_url: string;
   api_key: string;
   model_override?: string | null;
   preferred_models?: string[];
+  plugin_id?: string | null;
+  cli_binary?: string | null;
+  cli_args?: string[];
+  cli_model_flag?: string | null;
+  cli_version_args?: string[];
+  cli_stdin?: boolean;
   enabled: boolean;
   timeout_ms: number;
 }
@@ -532,3 +541,53 @@ export interface InstallUpdateResult {
   file_path: string | null;
   message: string;
 }
+
+export interface CliPluginSpec {
+  binary: string;
+  args: string[];
+  model_flag: string | null;
+  version_args: string[];
+  pass_prompt_via_stdin: boolean;
+  default_model: string;
+  timeout_ms: number;
+}
+
+export interface PluginManifest {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  category: string;
+  install_hint: string | null;
+  cli: CliPluginSpec | null;
+}
+
+export interface InstalledPlugin {
+  manifest: PluginManifest;
+  enabled: boolean;
+  installed_at: string;
+  source_url: string | null;
+  linked_source_id: string | null;
+}
+
+export interface PluginCatalogEntry {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  category: string;
+  manifest_url: string;
+  installed: boolean;
+  installed_version: string | null;
+  install_hint: string | null;
+  default_binary: string | null;
+}
+
+export interface PluginsOverview {
+  installed: InstalledPlugin[];
+  catalog: PluginCatalogEntry[];
+  registry_online: boolean;
+}
+

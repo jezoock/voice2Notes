@@ -1,0 +1,18 @@
+{
+  "id": "cli-claude",
+  "name": "Claude CLI",
+  "version": "1.0.0",
+  "author": "jezoock",
+  "description": "Utilise Claude en ligne de commande (mode print `-p`) localement sans configurer de clé API HTTP.",
+  "category": "llm_cli",
+  "install_hint": "Installe le CLI `claude` et vérifie qu'il répond avec `claude --version`.",
+  "cli": {
+    "binary": "claude",
+    "args": ["-p"],
+    "model_flag": "--model",
+    "version_args": ["--version"],
+    "pass_prompt_via_stdin": true,
+    "default_model": "",
+    "timeout_ms": 90000
+  }
+}

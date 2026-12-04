@@ -6,8 +6,14 @@ import {
   dockerFreeLlmInstall,
   dockerFreeLlmLogs,
   dockerFreeLlmStatus,
+  getConfig,
   openVaultInExplorer,
   pickVaultFolder,
+  pluginsGetOverview,
+  pluginsInstall,
+  pluginsTest,
+  pluginsUninstall,
+  pluginsUpdateConfig,
   probeLlmInstances,
   probeSingleLlmSource,
   resetLlmUsage,
@@ -40,16 +46,74 @@ import { installNativeApk, openAndroidShortcutSettings, type AndroidShortcutTarg
 import type {
   AppConfig,
   BackupTargetConfig,
+  CliPluginSpec,
   DockerControlAction,
   DockerFreeLlmStatus,
   ExternalLlmSource,
+  InstalledPlugin,
   InstanceDiagnostic,
   LlmProbeReport,
   MultiSyncReport,
+  PluginsOverview,
   UpdateInfo,
 } from '../../types';
 
-type SettingsTab = 'storage' | 'sources' | 'voice-app';
+type SettingsTab = 'storage' | 'sources' | 'plugins' | 'voice-app';
+
+interface PluginCliEditState {
+  enabled: boolean;
+  binary: string;
+  argsText: string;
+  modelFlag: string;
+  versionArgsText: string;
+  passViaStdin: boolean;
+  defaultModel: string;
+  timeoutMs: number;
+}
+
+function formatArgsLine(args: string[]): string {
+  return args
+    .map((a) => {
+      if (a === '') return '""';
+      if (/\s|"/.test(a)) return `"${a.replace(/"/g, '\\"')}"`;
+      return a;
+    })
+    .join(' ');
+}
+
+function parseArgsLine(raw: string): string[] {
+  const out: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  let hasToken = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < raw.length && raw[i + 1] === quote) {
+        current += quote;
+        i++;
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      hasToken = true;
+    } else if (/\s/.test(ch)) {
+      if (hasToken) {
+        out.push(current);
+        current = '';
+        hasToken = false;
+      }
+    } else {
+      current += ch;
+      hasToken = true;
+    }
+  }
+  if (hasToken) out.push(current);
+  return out;
+}
 
 type StorageKind = 'git' | 'ftp_backup' | 'google_drive_backup' | 'obsidian_vault';
 
@@ -173,6 +237,13 @@ export class V2nSettings {
   @State() installingUpdate = false;
   @State() updateError: string | null = null;
 
+  @State() pluginsOverview: PluginsOverview | null = null;
+  @State() pluginsLoading = false;
+  @State() pluginBusyId: string | null = null;
+  @State() pluginUrlInput = '';
+  @State() pluginEdits: Record<string, PluginCliEditState> = {};
+  @State() pluginDiagnostics: Record<string, InstanceDiagnostic> = {};
+
   @State() dockerStatus: DockerFreeLlmStatus | null = null;
   @State() dockerLoading = false;
   @State() dockerBusyAction: string | null = null;
@@ -196,6 +267,7 @@ export class V2nSettings {
       this.draft = this.normalizeDraft(structuredClone(this.shared.config));
     }
     void refreshLlmUsage();
+    void this.loadPluginsOverview();
   }
 
   disconnectedCallback(): void {
@@ -207,6 +279,8 @@ export class V2nSettings {
     this.activeTab = tab;
     if (tab === 'sources') {
       void refreshLlmUsage();
+    } else if (tab === 'plugins') {
+      void this.loadPluginsOverview();
     }
   }
 
@@ -924,16 +998,567 @@ export class V2nSettings {
     }
   }
 
+  private syncPluginEdits(installed: InstalledPlugin[]): void {
+    const next: Record<string, PluginCliEditState> = {};
+    for (const p of installed) {
+      const cli = p.manifest.cli;
+      next[p.manifest.id] = {
+        enabled: p.enabled,
+        binary: cli?.binary ?? '',
+        argsText: formatArgsLine(cli?.args ?? []),
+        modelFlag: cli?.model_flag ?? '',
+        versionArgsText: formatArgsLine(cli?.version_args ?? ['--version']),
+        passViaStdin: cli?.pass_prompt_via_stdin ?? true,
+        defaultModel: cli?.default_model ?? '',
+        timeoutMs: cli?.timeout_ms ?? 90000,
+      };
+    }
+    this.pluginEdits = next;
+  }
+
+  private patchPluginEdit(pluginId: string, patch: Partial<PluginCliEditState>): void {
+    const current = this.pluginEdits[pluginId];
+    if (!current) return;
+    this.pluginEdits = {
+      ...this.pluginEdits,
+      [pluginId]: { ...current, ...patch },
+    };
+  }
+
+  private async loadPluginsOverview(): Promise<void> {
+    this.pluginsLoading = true;
+    try {
+      const overview = await pluginsGetOverview();
+      this.pluginsOverview = overview;
+      this.syncPluginEdits(overview.installed);
+    } catch (err) {
+      showToast(`Erreur chargement plugins : ${String(err)}`, 'error');
+    } finally {
+      this.pluginsLoading = false;
+    }
+  }
+
+  private async reloadConfigAfterPluginChange(): Promise<void> {
+    const latest = await getConfig();
+    this.draft = this.normalizeDraft(structuredClone(latest));
+    setConfigState(latest, null);
+    await refreshStatus();
+  }
+
+  private buildCliSpecFromEdit(
+    plugin: InstalledPlugin,
+    edit: PluginCliEditState,
+  ): CliPluginSpec | null {
+    if (!plugin.manifest.cli) return null;
+    const versionArgs = parseArgsLine(edit.versionArgsText);
+    return {
+      binary: edit.binary.trim() || plugin.manifest.cli.binary,
+      args: parseArgsLine(edit.argsText),
+      model_flag: edit.modelFlag.trim() || null,
+      version_args: versionArgs.length > 0 ? versionArgs : ['--version'],
+      pass_prompt_via_stdin: edit.passViaStdin,
+      default_model: edit.defaultModel.trim(),
+      timeout_ms: Math.max(30000, Number(edit.timeoutMs) || 90000),
+    };
+  }
+
+  @Method()
+  async openPluginsTab(): Promise<void> {
+    this.activeTab = 'plugins';
+    await this.loadPluginsOverview();
+  }
+
+  @Method()
+  async refreshPlugins(): Promise<void> {
+    await this.loadPluginsOverview();
+    showToast('Catalogue des plugins actualisé');
+  }
+
+  @Method()
+  async installPluginById(pluginId: string): Promise<void> {
+    this.pluginBusyId = pluginId;
+    try {
+      const installed = await pluginsInstall(pluginId);
+      await this.loadPluginsOverview();
+      await this.reloadConfigAfterPluginChange();
+      showToast(
+        installed.linked_source_id
+          ? `Plugin « ${installed.manifest.name} » installé et ajouté dans Sources IA !`
+          : `Plugin « ${installed.manifest.name} » installé !`,
+        'success',
+      );
+    } catch (err) {
+      showToast(`Installation plugin impossible : ${String(err)}`, 'error');
+    } finally {
+      this.pluginBusyId = null;
+    }
+  }
+
+  @Method()
+  async installPluginFromUrl(): Promise<void> {
+    const url = this.pluginUrlInput.trim();
+    if (!url || (!url.startsWith('https://') && !url.startsWith('http://'))) {
+      showToast('Saisis une URL valide vers un manifeste plugin.json (https://...)', 'warning');
+      return;
+    }
+    this.pluginBusyId = '__url__';
+    try {
+      const installed = await pluginsInstall(url);
+      this.pluginUrlInput = '';
+      await this.loadPluginsOverview();
+      await this.reloadConfigAfterPluginChange();
+      showToast(`Plugin « ${installed.manifest.name} » téléchargé et installé !`, 'success');
+    } catch (err) {
+      showToast(`Téléchargement plugin impossible : ${String(err)}`, 'error');
+    } finally {
+      this.pluginBusyId = null;
+    }
+  }
+
+  @Method()
+  async uninstallPluginById(pluginId: string): Promise<void> {
+    const existing = this.pluginsOverview?.installed.find((p) => p.manifest.id === pluginId);
+    const label = existing?.manifest.name ?? pluginId;
+    const ok = await confirmAction({
+      title: `Désinstaller le plugin « ${label} » ?`,
+      message:
+        'Le plugin sera supprimé du disque et sa source CLI associée sera retirée des Sources IA.',
+      confirmLabel: 'Désinstaller',
+      danger: true,
+    });
+    if (!ok) return;
+
+    this.pluginBusyId = pluginId;
+    try {
+      await pluginsUninstall(pluginId);
+      const nextDiags = { ...this.pluginDiagnostics };
+      delete nextDiags[pluginId];
+      this.pluginDiagnostics = nextDiags;
+      await this.loadPluginsOverview();
+      await this.reloadConfigAfterPluginChange();
+      showToast(`Plugin « ${label} » désinstallé`, 'success');
+    } catch (err) {
+      showToast(`Désinstallation impossible : ${String(err)}`, 'error');
+    } finally {
+      this.pluginBusyId = null;
+    }
+  }
+
+  @Method()
+  async savePluginConfig(pluginId: string): Promise<void> {
+    const existing = this.pluginsOverview?.installed.find((p) => p.manifest.id === pluginId);
+    const edit = this.pluginEdits[pluginId];
+    if (!existing || !edit) return;
+
+    this.pluginBusyId = pluginId;
+    try {
+      const cli = this.buildCliSpecFromEdit(existing, edit);
+      await pluginsUpdateConfig(pluginId, edit.enabled, cli);
+      await this.loadPluginsOverview();
+      await this.reloadConfigAfterPluginChange();
+      showToast(`Configuration de « ${existing.manifest.name} » enregistrée`, 'success');
+    } catch (err) {
+      showToast(`Sauvegarde plugin impossible : ${String(err)}`, 'error');
+    } finally {
+      this.pluginBusyId = null;
+    }
+  }
+
+  @Method()
+  async testPluginById(pluginId: string): Promise<void> {
+    const existing = this.pluginsOverview?.installed.find((p) => p.manifest.id === pluginId);
+    const edit = this.pluginEdits[pluginId];
+    if (!existing) return;
+
+    this.pluginBusyId = pluginId;
+    try {
+      if (edit && existing.manifest.cli) {
+        const cli = this.buildCliSpecFromEdit(existing, edit);
+        await pluginsUpdateConfig(pluginId, edit.enabled, cli);
+        await this.reloadConfigAfterPluginChange();
+      }
+      const diag = await pluginsTest(pluginId);
+      this.pluginDiagnostics = { ...this.pluginDiagnostics, [pluginId]: diag };
+      showToast(
+        diag.reachable && !diag.error
+          ? `✓ ${existing.manifest.name} : CLI opérationnel`
+          : `✗ ${existing.manifest.name} : ${diag.error ?? 'CLI introuvable'}`,
+        diag.reachable && !diag.error ? 'success' : 'error',
+      );
+    } catch (err) {
+      showToast(`Erreur test ${existing.manifest.name} : ${String(err)}`, 'error');
+    } finally {
+      this.pluginBusyId = null;
+    }
+  }
+
   private renderDiagnosticAlert(label: string, diag: InstanceDiagnostic) {
     const ok = diag.reachable && !diag.error;
     const type = ok ? 'success' : 'error';
+    const firstModel = diag.available_models?.[0] ?? diag.competent_ready_models?.[0] ?? '';
     const text = ok
-      ? `OK — source joignable (${diag.total_ready_models} modèle(s) listé(s)).`
+      ? firstModel.startsWith('cli:')
+        ? `OK — CLI détecté (${firstModel.slice(4)}).`
+        : `OK — source joignable (${diag.total_ready_models} modèle(s) listé(s)).`
       : `Échec : ${diag.error ?? 'source injoignable'}`;
     return (
       <ds-alert key={`diag-${label}-${text}`} dismissible type={type} heading={label}>
         {text}
       </ds-alert>
+    );
+  }
+
+  private renderPluginsTab() {
+    const overview = this.pluginsOverview;
+    const installed = overview?.installed ?? [];
+    const catalog = overview?.catalog ?? [];
+    const desktop = isDesktopPlatform();
+
+    return (
+      <div class="v2n-stack">
+        <ds-block section class="v2n-card" label="Gestionnaire de plugins">
+          <div class="v2n-stack">
+            <div class="v2n-list-header">
+              <div>
+                <ds-title block>
+                  <h2>Plugins &amp; fournisseurs CLI (sans API HTTP)</h2>
+                </ds-title>
+                <p class="v2n-muted">
+                  Télécharge et installe des plugins pour piloter des modèles locaux ou des outils
+                  CLI (Antigravity, Gemini, Claude, Claude Code, OpenCode) directement sans clé API.
+                  Chaque plugin CLI installé apparaît automatiquement dans l'onglet{' '}
+                  <strong>Sources</strong> où tu peux définir son ordre de priorité.
+                </p>
+              </div>
+              <div class="v2n-actions-row">
+                {overview && (
+                  <ds-badge type={overview.registry_online ? 'success' : 'info'}>
+                    {overview.registry_online ? 'Catalogue en ligne' : 'Catalogue embarqué'}
+                  </ds-badge>
+                )}
+                <ds-trigger
+                  target="#v2n-settings"
+                  action="refreshPlugins"
+                  type="button"
+                  mods="sm,stl-2"
+                  disabled={this.pluginsLoading}
+                >
+                  <ds-icon type="arrows-cw"></ds-icon>
+                  <span>{this.pluginsLoading ? 'Chargement…' : 'Actualiser'}</span>
+                </ds-trigger>
+              </div>
+            </div>
+
+            {!desktop && (
+              <ds-alert dismissible type="warning" heading="Plateforme mobile">
+                Les plugins CLI exécutent des programmes locaux (ordinateur Windows/Linux/macOS).
+                Sur Android, utilise de préférence les sources HTTP dans l'onglet Sources.
+              </ds-alert>
+            )}
+
+            <div class="v2n-path-row">
+              <ds-field label="Installer un plugin tiers depuis une URL (plugin.json)">
+                <input
+                  type="url"
+                  value={this.pluginUrlInput}
+                  placeholder="https://exemple.com/mon-plugin/plugin.json"
+                  onInput={(ev) => (this.pluginUrlInput = (ev.target as HTMLInputElement).value)}
+                />
+              </ds-field>
+              <div class="v2n-actions-row">
+                <ds-trigger
+                  target="#v2n-settings"
+                  action="installPluginFromUrl"
+                  type="button"
+                  mods="sm,stl-1"
+                  disabled={this.pluginBusyId === '__url__' || !this.pluginUrlInput.trim()}
+                >
+                  <ds-icon type="down"></ds-icon>
+                  <span>
+                    {this.pluginBusyId === '__url__'
+                      ? 'Téléchargement…'
+                      : 'Télécharger & installer'}
+                  </span>
+                </ds-trigger>
+              </div>
+            </div>
+          </div>
+        </ds-block>
+
+        <ds-block section class="v2n-card" label="Plugins installés">
+          <div class="v2n-stack">
+            <ds-title block>
+              <h2>Plugins installés ({installed.length})</h2>
+            </ds-title>
+            {installed.length > 0 ? (
+              <div class="v2n-stack">
+                {installed.map((plugin) => {
+                  const id = plugin.manifest.id;
+                  const edit = this.pluginEdits[id];
+                  const busy = this.pluginBusyId === id;
+                  const diag = this.pluginDiagnostics[id];
+                  return (
+                    <div class="v2n-subform" key={id}>
+                      <div class="v2n-list-header">
+                        <div class="v2n-actions-row">
+                          <ds-badge type="success">
+                            {plugin.manifest.category === 'llm_cli' ? 'CLI' : plugin.manifest.category}
+                          </ds-badge>
+                          <strong>{plugin.manifest.name}</strong>
+                          <span class="v2n-muted">v{plugin.manifest.version}</span>
+                          {plugin.linked_source_id && (
+                            <ds-badge type="info">Source IA active</ds-badge>
+                          )}
+                        </div>
+                        <div class="v2n-actions-row">
+                          {plugin.manifest.cli && (
+                            <ds-trigger
+                              target="#v2n-settings"
+                              action={`testPluginById:${JSON.stringify([id])}`}
+                              type="button"
+                              mods="xs,stl-2"
+                              disabled={busy}
+                            >
+                              <ds-icon type="ok-circle"></ds-icon>
+                              <span>{busy ? 'Test…' : 'Tester le CLI'}</span>
+                            </ds-trigger>
+                          )}
+                          <ds-trigger
+                            target="#v2n-settings"
+                            action={`savePluginConfig:${JSON.stringify([id])}`}
+                            type="button"
+                            mods="xs,stl-1"
+                            disabled={busy}
+                          >
+                            <ds-icon type="ok"></ds-icon>
+                            <span>Enregistrer</span>
+                          </ds-trigger>
+                          <ds-trigger
+                            target="#v2n-settings"
+                            action={`uninstallPluginById:${JSON.stringify([id])}`}
+                            type="button"
+                            mods="xs,stl-1,danger"
+                            disabled={busy}
+                            label="Désinstaller"
+                          >
+                            <ds-icon type="trash"></ds-icon>
+                          </ds-trigger>
+                        </div>
+                      </div>
+
+                      {plugin.manifest.description && (
+                        <p class="v2n-muted">{plugin.manifest.description}</p>
+                      )}
+                      {plugin.manifest.install_hint && (
+                        <p class="v2n-muted">
+                          Prérequis CLI : <code>{plugin.manifest.install_hint}</code>
+                        </p>
+                      )}
+
+                      {edit && (
+                        <div class="v2n-stack">
+                          <label class="v2n-checkbox-row">
+                            <input
+                              type="checkbox"
+                              checked={edit.enabled}
+                              onChange={(ev) =>
+                                this.patchPluginEdit(id, {
+                                  enabled: (ev.target as HTMLInputElement).checked,
+                                })
+                              }
+                            />
+                            <span>Plugin activé dans la chaîne de sources IA</span>
+                          </label>
+
+                          {plugin.manifest.cli && (
+                            <div class="v2n-stack">
+                              <div class="v2n-grid-2">
+                                <ds-field label="Commande / binaire CLI (ou chemin complet)">
+                                  <input
+                                    type="text"
+                                    value={edit.binary}
+                                    placeholder="gemini / claude / opencode / antigravity"
+                                    onInput={(ev) =>
+                                      this.patchPluginEdit(id, {
+                                        binary: (ev.target as HTMLInputElement).value,
+                                      })
+                                    }
+                                  />
+                                </ds-field>
+                                <ds-field label="Modèle par défaut (optionnel)">
+                                  <input
+                                    type="text"
+                                    value={edit.defaultModel}
+                                    placeholder="Laisser vide pour le modèle par défaut du CLI"
+                                    onInput={(ev) =>
+                                      this.patchPluginEdit(id, {
+                                        defaultModel: (ev.target as HTMLInputElement).value,
+                                      })
+                                    }
+                                  />
+                                </ds-field>
+                              </div>
+
+                              <div class="v2n-grid-2">
+                                <ds-field label="Arguments CLI (supporte {{prompt}}, {{model}})">
+                                  <input
+                                    type="text"
+                                    value={edit.argsText}
+                                    placeholder='-p ""'
+                                    onInput={(ev) =>
+                                      this.patchPluginEdit(id, {
+                                        argsText: (ev.target as HTMLInputElement).value,
+                                      })
+                                    }
+                                  />
+                                </ds-field>
+                                <ds-field label="Option CLI pour le modèle (ex. --model ou -m)">
+                                  <input
+                                    type="text"
+                                    value={edit.modelFlag}
+                                    placeholder="--model"
+                                    onInput={(ev) =>
+                                      this.patchPluginEdit(id, {
+                                        modelFlag: (ev.target as HTMLInputElement).value,
+                                      })
+                                    }
+                                  />
+                                </ds-field>
+                              </div>
+
+                              <div class="v2n-grid-2">
+                                <ds-field label="Arguments de détection (ex. --version)">
+                                  <input
+                                    type="text"
+                                    value={edit.versionArgsText}
+                                    placeholder="--version"
+                                    onInput={(ev) =>
+                                      this.patchPluginEdit(id, {
+                                        versionArgsText: (ev.target as HTMLInputElement).value,
+                                      })
+                                    }
+                                  />
+                                </ds-field>
+                                <ds-field label="Timeout d'exécution (ms)">
+                                  <input
+                                    type="number"
+                                    min={30000}
+                                    max={300000}
+                                    step={5000}
+                                    value={edit.timeoutMs}
+                                    onInput={(ev) =>
+                                      this.patchPluginEdit(id, {
+                                        timeoutMs: Math.max(
+                                          30000,
+                                          Number((ev.target as HTMLInputElement).value) || 90000,
+                                        ),
+                                      })
+                                    }
+                                  />
+                                </ds-field>
+                              </div>
+
+                              <label class="v2n-checkbox-row">
+                                <input
+                                  type="checkbox"
+                                  checked={edit.passViaStdin}
+                                  onChange={(ev) =>
+                                    this.patchPluginEdit(id, {
+                                      passViaStdin: (ev.target as HTMLInputElement).checked,
+                                    })
+                                  }
+                                />
+                                <span>
+                                  Transmettre le prompt sur l'entrée standard (stdin) — recommandé
+                                  pour les notes longues
+                                </span>
+                              </label>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {diag &&
+                        this.renderDiagnosticAlert(`Test CLI — ${plugin.manifest.name}`, diag)}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p class="v2n-muted">
+                Aucun plugin installé pour le moment. Installe l'un des plugins CLI du catalogue
+                ci-dessous pour utiliser Antigravity, Gemini, Claude, Claude Code ou OpenCode sans
+                passer par une API HTTP.
+              </p>
+            )}
+          </div>
+        </ds-block>
+
+        <ds-block section class="v2n-card" label="Catalogue de plugins">
+          <div class="v2n-stack">
+            <ds-title block>
+              <h2>Catalogue disponible ({catalog.length})</h2>
+            </ds-title>
+            {this.pluginsLoading && !overview ? (
+              <ds-loader label="Chargement du catalogue…" show-label></ds-loader>
+            ) : catalog.length > 0 ? (
+              <div class="v2n-stack">
+                {catalog.map((entry) => {
+                  const busy = this.pluginBusyId === entry.id;
+                  return (
+                    <div class="v2n-subform" key={entry.id}>
+                      <div class="v2n-list-header">
+                        <div class="v2n-actions-row">
+                          <ds-badge type="info">
+                            {entry.category === 'llm_cli' ? 'CLI' : entry.category}
+                          </ds-badge>
+                          <strong>{entry.name}</strong>
+                          <span class="v2n-muted">v{entry.version}</span>
+                          {entry.default_binary && <code>{entry.default_binary}</code>}
+                          {entry.installed && <ds-badge type="success">Installé</ds-badge>}
+                        </div>
+                        <div class="v2n-actions-row">
+                          {entry.installed ? (
+                            <ds-trigger
+                              target="#v2n-settings"
+                              action={`uninstallPluginById:${JSON.stringify([entry.id])}`}
+                              type="button"
+                              mods="xs,stl-1,danger"
+                              disabled={busy}
+                            >
+                              <ds-icon type="trash"></ds-icon>
+                              <span>{busy ? 'Suppression…' : 'Désinstaller'}</span>
+                            </ds-trigger>
+                          ) : (
+                            <ds-trigger
+                              target="#v2n-settings"
+                              action={`installPluginById:${JSON.stringify([entry.id])}`}
+                              type="button"
+                              mods="xs,stl-1"
+                              disabled={busy}
+                            >
+                              <ds-icon type="down"></ds-icon>
+                              <span>{busy ? 'Installation…' : 'Télécharger & installer'}</span>
+                            </ds-trigger>
+                          )}
+                        </div>
+                      </div>
+                      <p class="v2n-muted">{entry.description}</p>
+                      {entry.install_hint && (
+                        <p class="v2n-muted">
+                          Prérequis : <code>{entry.install_hint}</code>
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p class="v2n-muted">Aucun plugin disponible dans le catalogue.</p>
+            )}
+          </div>
+        </ds-block>
+      </div>
     );
   }
 
@@ -1596,7 +2221,8 @@ export class V2nSettings {
             </ds-title>
             <p class="v2n-muted">
               Aucune source par défaut. Les sources sont utilisées dans l'ordre ci-dessous : si l'une échoue, la
-              suivante prend le relais jusqu'à épuisement.
+              suivante prend le relais jusqu'à épuisement. Tu peux aussi ajouter des fournisseurs CLI sans API HTTP
+              (Antigravity, Gemini, Claude, Claude Code, OpenCode) via l'onglet <strong>Plugins</strong>.
             </p>
 
             <div class="v2n-grid-2">
@@ -1636,11 +2262,16 @@ export class V2nSettings {
                 <ds-icon type="arrows-cw"></ds-icon>
                 <span>{this.probing ? 'Test en cours…' : 'Tester toutes les sources'}</span>
               </ds-trigger>
+              <ds-trigger target="#v2n-settings" action="openPluginsTab" type="button" mods="sm,stl-3">
+                <ds-icon type="cog"></ds-icon>
+                <span>Ajouter un plugin CLI…</span>
+              </ds-trigger>
             </div>
 
                   {externals.length > 0 ? (
                     <div class="v2n-stack">
                       {externals.map((src, idx) => {
+                        const isCli = src.kind === 'cli_plugin';
                         const diag =
                           this.singleProbes[src.id] ??
                           this.probeReport?.externals.find((e) => e.id === src.id)?.diagnostic;
@@ -1649,6 +2280,7 @@ export class V2nSettings {
                             <div class="v2n-list-header">
                               <div class="v2n-actions-row">
                                 <ds-badge type="info">#{idx + 1}</ds-badge>
+                                {isCli && <ds-badge type="success">CLI Plugin</ds-badge>}
                                 <label class="v2n-checkbox-row">
                                   <input
                                     type="checkbox"
@@ -1712,54 +2344,94 @@ export class V2nSettings {
                               </div>
                             </div>
 
-                            <div class="v2n-grid-2">
-                              <ds-field label="Nom de la source">
-                                <input
-                                  type="text"
-                                  value={src.name}
-                                  onInput={(ev) =>
-                                    this.patchDraft((c) => {
-                                      const t = c.llm.external_sources?.find(
-                                        (x) => x.id === src.id,
-                                      );
-                                      if (t) t.name = (ev.target as HTMLInputElement).value;
-                                    })
-                                  }
-                                />
-                              </ds-field>
-                              <ds-field label="URL API (/v1)">
-                                <input
-                                  type="url"
-                                  value={src.base_url}
-                                  onInput={(ev) =>
-                                    this.patchDraft((c) => {
-                                      const t = c.llm.external_sources?.find(
-                                        (x) => x.id === src.id,
-                                      );
-                                      if (t) t.base_url = (ev.target as HTMLInputElement).value;
-                                    })
-                                  }
-                                />
-                              </ds-field>
-                            </div>
+                            {isCli ? (
+                              <div class="v2n-grid-2">
+                                <ds-field label="Nom de la source">
+                                  <input
+                                    type="text"
+                                    value={src.name}
+                                    onInput={(ev) =>
+                                      this.patchDraft((c) => {
+                                        const t = c.llm.external_sources?.find(
+                                          (x) => x.id === src.id,
+                                        );
+                                        if (t) t.name = (ev.target as HTMLInputElement).value;
+                                      })
+                                    }
+                                  />
+                                </ds-field>
+                                <ds-field label="Commande CLI (configurable dans l'onglet Plugins)">
+                                  <input
+                                    type="text"
+                                    readOnly
+                                    value={`${src.cli_binary || '?'} ${formatArgsLine(src.cli_args ?? [])}`.trim()}
+                                  />
+                                </ds-field>
+                              </div>
+                            ) : (
+                              <div class="v2n-grid-2">
+                                <ds-field label="Nom de la source">
+                                  <input
+                                    type="text"
+                                    value={src.name}
+                                    onInput={(ev) =>
+                                      this.patchDraft((c) => {
+                                        const t = c.llm.external_sources?.find(
+                                          (x) => x.id === src.id,
+                                        );
+                                        if (t) t.name = (ev.target as HTMLInputElement).value;
+                                      })
+                                    }
+                                  />
+                                </ds-field>
+                                <ds-field label="URL API (/v1)">
+                                  <input
+                                    type="url"
+                                    value={src.base_url}
+                                    onInput={(ev) =>
+                                      this.patchDraft((c) => {
+                                        const t = c.llm.external_sources?.find(
+                                          (x) => x.id === src.id,
+                                        );
+                                        if (t) t.base_url = (ev.target as HTMLInputElement).value;
+                                      })
+                                    }
+                                  />
+                                </ds-field>
+                              </div>
+                            )}
 
                             <div class="v2n-grid-2">
-                              <ds-field label="Clé API">
-                                <input
-                                  type="password"
-                                  value={src.api_key}
-                                  autocomplete="off"
-                                  placeholder="sk-... / gsk_..."
-                                  onInput={(ev) =>
-                                    this.patchDraft((c) => {
-                                      const t = c.llm.external_sources?.find(
-                                        (x) => x.id === src.id,
-                                      );
-                                      if (t) t.api_key = (ev.target as HTMLInputElement).value;
-                                    })
-                                  }
-                                />
-                              </ds-field>
+                              {isCli ? (
+                                <div class="v2n-actions-row">
+                                  <ds-trigger
+                                    target="#v2n-settings"
+                                    action="openPluginsTab"
+                                    type="button"
+                                    mods="sm,stl-3"
+                                  >
+                                    <ds-icon type="cog"></ds-icon>
+                                    <span>Configurer le binaire CLI dans Plugins</span>
+                                  </ds-trigger>
+                                </div>
+                              ) : (
+                                <ds-field label="Clé API">
+                                  <input
+                                    type="password"
+                                    value={src.api_key}
+                                    autocomplete="off"
+                                    placeholder="sk-... / gsk_..."
+                                    onInput={(ev) =>
+                                      this.patchDraft((c) => {
+                                        const t = c.llm.external_sources?.find(
+                                          (x) => x.id === src.id,
+                                        );
+                                        if (t) t.api_key = (ev.target as HTMLInputElement).value;
+                                      })
+                                    }
+                                  />
+                                </ds-field>
+                              )}
                               <ds-field label="Modèle forcé / mode (optionnel)">
                                 <select
                                   onChange={(ev) => {
@@ -1994,7 +2666,7 @@ export class V2nSettings {
               <h1 id="v2n-settings-title">Paramètres</h1>
             </ds-title>
             <p class="v2n-muted">
-              Organisés par thème : Stockage, Sources IA, Apparence &amp; Voix.
+              Organisés par thème : Stockage, Sources IA, Plugins, Apparence &amp; Voix.
             </p>
           </div>
           <div class="v2n-actions-row">
@@ -2038,6 +2710,18 @@ export class V2nSettings {
               <span>Sources ({(cfg.llm.external_sources ?? []).length})</span>
             </span>
             {this.renderSourcesTab()}
+          </ds-panel>
+
+          {/* ONGLET 3 : Plugins */}
+          <ds-panel
+            expanded={this.activeTab === 'plugins'}
+            onPanelShow={(ev) => this.selectTab('plugins', ev)}
+          >
+            <span slot="title" class="v2n-tab-title">
+              <ds-icon type="cog"></ds-icon>
+              <span>Plugins ({this.pluginsOverview?.installed.length ?? 0})</span>
+            </span>
+            {this.renderPluginsTab()}
           </ds-panel>
 
           <ds-panel

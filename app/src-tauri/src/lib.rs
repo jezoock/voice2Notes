@@ -1,6 +1,7 @@
 mod commands;
 mod docker_freellmapi;
 mod document_import;
+mod plugins;
 mod state;
 mod updater;
 
@@ -257,6 +258,11 @@ pub fn run() {
             commands::save_config,
             commands::check_app_update,
             commands::install_app_update,
+            commands::plugins_get_overview,
+            commands::plugins_install,
+            commands::plugins_uninstall,
+            commands::plugins_update_config,
+            commands::plugins_test,
             commands::probe_llm_instances,
             commands::probe_single_llm_source,
             commands::parse_voice_utterance_preview,

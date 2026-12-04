@@ -79,7 +79,7 @@ pub async fn get_app_status(state: State<'_, AppState>) -> Result<AppStatus, Str
                 .llm
                 .external_sources
                 .iter()
-                .filter(|s| s.enabled && !s.base_url.trim().is_empty())
+                .filter(|s| s.enabled && s.is_configured())
                 .map(|s| s.id.as_str())
                 .collect();
             let probe = router.probe_external_sources().await;
@@ -192,12 +192,11 @@ pub async fn probe_llm_instances(state: State<'_, AppState>) -> Result<LlmProbeR
 #[tauri::command]
 pub async fn probe_single_llm_source(
     state: State<'_, AppState>,
-    source: ExternalLlmSource,
+    mut source: ExternalLlmSource,
 ) -> Result<InstanceDiagnostic, String> {
     let router = state.build_router()?;
-    let mut cfg = source.to_instance_config();
-    cfg.enabled = true;
-    Ok(router.probe_instance(&cfg).await)
+    source.enabled = true;
+    Ok(router.probe_source(&source).await)
 }
 
 #[tauri::command]
@@ -1562,4 +1561,46 @@ pub async fn install_app_update(
     expected_sha256: Option<String>,
 ) -> Result<crate::updater::InstallUpdateResult, String> {
     crate::updater::download_and_install_update(&app, asset_url, asset_name, expected_sha256).await
+}
+
+// ============================================================================
+// Gestionnaire de plugins (Catalogue, Installation, Config, Test, Suppression)
+// ============================================================================
+
+#[tauri::command]
+pub async fn plugins_get_overview(
+    state: State<'_, AppState>,
+) -> Result<crate::plugins::PluginsOverview, String> {
+    crate::plugins::get_plugins_overview(&state).await
+}
+
+#[tauri::command]
+pub async fn plugins_install(
+    state: State<'_, AppState>,
+    id_or_url: String,
+) -> Result<crate::plugins::InstalledPlugin, String> {
+    crate::plugins::install_plugin(&state, id_or_url).await
+}
+
+#[tauri::command]
+pub fn plugins_uninstall(state: State<'_, AppState>, plugin_id: String) -> Result<(), String> {
+    crate::plugins::uninstall_plugin(&state, &plugin_id)
+}
+
+#[tauri::command]
+pub fn plugins_update_config(
+    state: State<'_, AppState>,
+    plugin_id: String,
+    enabled: bool,
+    cli: Option<crate::plugins::CliPluginSpec>,
+) -> Result<crate::plugins::InstalledPlugin, String> {
+    crate::plugins::update_plugin_config(&state, &plugin_id, enabled, cli)
+}
+
+#[tauri::command]
+pub async fn plugins_test(
+    state: State<'_, AppState>,
+    plugin_id: String,
+) -> Result<InstanceDiagnostic, String> {
+    crate::plugins::test_installed_plugin(&state, &plugin_id).await
 }

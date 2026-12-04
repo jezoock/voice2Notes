@@ -1,0 +1,18 @@
+{
+  "id": "cli-claude-code",
+  "name": "Claude Code",
+  "version": "1.0.0",
+  "author": "jezoock",
+  "description": "Utilise Claude Code CLI en mode non-interactif (`-p --output-format text`) avec ta session Claude Code existante, sans API externe.",
+  "category": "llm_cli",
+  "install_hint": "Installe Claude Code via `npm install -g @anthropic-ai/claude-code` puis connecte-toi via `claude login`.",
+  "cli": {
+    "binary": "claude",
+    "args": ["-p", "--output-format", "text", "--no-session-persistence"],
+    "model_flag": "--model",
+    "version_args": ["--version"],
+    "pass_prompt_via_stdin": true,
+    "default_model": "",
+    "timeout_ms": 120000
+  }
+}

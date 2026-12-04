@@ -1,3 +1,4 @@
+use crate::cli::CliRuntimeConfig;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -101,6 +102,18 @@ impl Default for CompetencyPolicy {
     }
 }
 
+fn default_cli_stdin() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LlmSourceKind {
+    #[default]
+    HttpApi,
+    CliPlugin,
+}
+
 fn default_external_timeout_ms() -> u64 {
     8_000
 }
@@ -111,7 +124,11 @@ fn default_external_timeout_ms() -> u64 {
 pub struct ExternalLlmSource {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub kind: LlmSourceKind,
+    #[serde(default)]
     pub base_url: String,
+    #[serde(default)]
     pub api_key: String,
     #[serde(default)]
     pub model_override: Option<String>,
@@ -119,12 +136,44 @@ pub struct ExternalLlmSource {
     /// avant de basculer vers la source suivante.
     #[serde(default)]
     pub preferred_models: Vec<String>,
+    /// Identifiant du plugin CLI associé (si `kind == LlmSourceKind::CliPlugin`).
+    #[serde(default)]
+    pub plugin_id: Option<String>,
+    /// Binaire ou chemin du CLI local (ex. `gemini`, `claude`, `opencode`, `antigravity`).
+    #[serde(default)]
+    pub cli_binary: Option<String>,
+    /// Arguments passés au CLI (`{{prompt}}`, `{{model}}` supportés).
+    #[serde(default)]
+    pub cli_args: Vec<String>,
+    /// Flag optionnel pour passer un modèle au CLI (ex. `-m`, `--model`).
+    #[serde(default)]
+    pub cli_model_flag: Option<String>,
+    /// Arguments utilisés pour tester la présence du CLI (défaut `["--version"]`).
+    #[serde(default)]
+    pub cli_version_args: Vec<String>,
+    /// Si `true`, envoie le prompt sur `stdin` du processus CLI.
+    #[serde(default = "default_cli_stdin")]
+    pub cli_stdin: bool,
     pub enabled: bool,
     #[serde(default = "default_external_timeout_ms")]
     pub timeout_ms: u64,
 }
 
 impl ExternalLlmSource {
+    pub fn is_cli(&self) -> bool {
+        self.kind == LlmSourceKind::CliPlugin
+    }
+
+    pub fn is_configured(&self) -> bool {
+        if self.is_cli() {
+            self.cli_binary
+                .as_deref()
+                .is_some_and(|b| !b.trim().is_empty())
+        } else {
+            !self.base_url.trim().is_empty()
+        }
+    }
+
     pub fn to_instance_config(&self) -> FreeLlmInstanceConfig {
         FreeLlmInstanceConfig {
             base_url: self.base_url.clone(),
@@ -132,6 +181,24 @@ impl ExternalLlmSource {
             enabled: self.enabled,
             timeout_ms: self.timeout_ms.max(1_000),
         }
+    }
+
+    pub fn to_cli_config(&self) -> Option<CliRuntimeConfig> {
+        if !self.is_cli() {
+            return None;
+        }
+        let binary = self.cli_binary.as_deref()?.trim();
+        if binary.is_empty() {
+            return None;
+        }
+        Some(CliRuntimeConfig {
+            binary: binary.to_string(),
+            args: self.cli_args.clone(),
+            model_flag: self.cli_model_flag.clone(),
+            version_args: self.cli_version_args.clone(),
+            pass_prompt_via_stdin: self.cli_stdin,
+            timeout_ms: self.timeout_ms.max(30_000),
+        })
     }
 }
 
