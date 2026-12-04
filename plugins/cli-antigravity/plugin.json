@@ -1,17 +1,17 @@
 {
   "id": "cli-antigravity",
   "name": "Antigravity CLI",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "jezoock",
-  "description": "Utilise Antigravity en ligne de commande localement pour nettoyer, classer et interroger tes notes sans passer par une API HTTP.",
+  "description": "Utilise Antigravity CLI (`agy`) localement pour nettoyer, classer et interroger tes notes sans passer par une API HTTP.",
   "category": "llm_cli",
-  "install_hint": "Assure-toi que la commande `antigravity` est installée et accessible dans ton PATH (ou renseigne son chemin complet).",
+  "install_hint": "Installe Antigravity CLI (`agy`), vérifie qu'il est dans ton PATH (`agy --version`) et connecte-toi une première fois en lançant `agy` dans un terminal.",
   "cli": {
-    "binary": "antigravity",
-    "args": ["-p"],
+    "binary": "agy",
+    "args": ["--output-format", "text", "-p", "{{prompt}}"],
     "model_flag": "--model",
     "version_args": ["--version"],
-    "pass_prompt_via_stdin": true,
+    "pass_prompt_via_stdin": false,
     "default_model": "",
     "timeout_ms": 90000
   }

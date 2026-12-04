@@ -1377,7 +1377,7 @@ export class V2nSettings {
                                   <input
                                     type="text"
                                     value={edit.binary}
-                                    placeholder="gemini / claude / opencode / antigravity"
+                                    placeholder="agy / gemini / claude / opencode"
                                     onInput={(ev) =>
                                       this.patchPluginEdit(id, {
                                         binary: (ev.target as HTMLInputElement).value,
@@ -1518,6 +1518,22 @@ export class V2nSettings {
                           {entry.installed && <ds-badge type="success">Installé</ds-badge>}
                         </div>
                         <div class="v2n-actions-row">
+                          {entry.installed &&
+                            entry.installed_version &&
+                            entry.installed_version !== entry.version && (
+                              <ds-trigger
+                                target="#v2n-settings"
+                                action={`installPluginById:${JSON.stringify([entry.id])}`}
+                                type="button"
+                                mods="xs,stl-2"
+                                disabled={busy}
+                              >
+                                <ds-icon type="arrows-cw"></ds-icon>
+                                <span>
+                                  {busy ? 'Mise à jour…' : `Mettre à jour (v${entry.version})`}
+                                </span>
+                              </ds-trigger>
+                            )}
                           {entry.installed ? (
                             <ds-trigger
                               target="#v2n-settings"

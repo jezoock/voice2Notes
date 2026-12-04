@@ -89,22 +89,55 @@ pub fn format_messages_as_prompt(messages: &[ChatMessage]) -> String {
     sections.join("\n\n")
 }
 
-fn build_command(binary: &str, args: &[String]) -> Command {
+fn spawn_cli(
+    binary: &str,
+    args: &[String],
+    pipe_stdin: bool,
+) -> std::io::Result<tokio::process::Child> {
+    let stdin_cfg = || {
+        if pipe_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        }
+    };
+
     #[cfg(target_os = "windows")]
     {
-        // Sur Windows, les CLI npm (`gemini`, `claude`, `opencode`…) sont souvent des `.cmd` :
-        // passer par `cmd /C` avec CREATE_NO_WINDOW évite les échecs Win32 et tout flash console.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let mut cmd = Command::new("cmd");
-        cmd.arg("/C").arg(binary).args(args);
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        cmd
+        // 1. Essai direct (préféré pour les binaires natifs comme `agy.exe` : évite tout
+        //    échappement/limite `cmd.exe` lorsque `{{prompt}}` contient des retours à la ligne).
+        let mut direct = Command::new(binary);
+        direct
+            .args(args)
+            .stdin(stdin_cfg())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW);
+        match direct.spawn() {
+            Ok(child) => Ok(child),
+            Err(first_err) => {
+                // 2. Fallback `cmd /C` pour les shims npm `.cmd`/`.bat` (`gemini`, `claude`, `opencode`).
+                let mut cmd = Command::new("cmd");
+                cmd.arg("/C")
+                    .arg(binary)
+                    .args(args)
+                    .stdin(stdin_cfg())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .creation_flags(CREATE_NO_WINDOW);
+                cmd.spawn().or(Err(first_err))
+            }
+        }
     }
     #[cfg(not(target_os = "windows"))]
     {
         let mut cmd = Command::new(binary);
-        cmd.args(args);
-        cmd
+        cmd.args(args)
+            .stdin(stdin_cfg())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd.spawn()
     }
 }
 
@@ -128,12 +161,23 @@ pub async fn probe_cli(cfg: &CliRuntimeConfig) -> InstanceDiagnostic {
         cfg.version_args.clone()
     };
 
-    let mut cmd = build_command(bin, &check_args);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let child = match spawn_cli(bin, &check_args, false) {
+        Ok(c) => c,
+        Err(err) => {
+            return InstanceDiagnostic {
+                reachable: false,
+                competent_ready: false,
+                total_ready_models: 0,
+                competent_ready_models: Vec::new(),
+                available_models: Vec::new(),
+                error: Some(format!(
+                    "CLI « {bin} » introuvable dans le PATH ({err}). Installe-le ou renseigne son chemin complet."
+                )),
+            };
+        }
+    };
 
-    let res = tokio::time::timeout(Duration::from_secs(8), cmd.output()).await;
+    let res = tokio::time::timeout(Duration::from_secs(8), child.wait_with_output()).await;
     match res {
         Ok(Ok(output)) if output.status.success() => {
             let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
@@ -244,17 +288,7 @@ pub async fn run_cli_chat(
     }
 
     let send_stdin = cfg.pass_prompt_via_stdin || !prompt_injected;
-    let mut cmd = build_command(bin, &resolved_args);
-    cmd.stdin(if send_stdin {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    })
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
-
-    let mut child = cmd
-        .spawn()
+    let mut child = spawn_cli(bin, &resolved_args, send_stdin)
         .map_err(|e| LlmError::CliExecution(format!("impossible de lancer « {bin} » : {e}")))?;
 
     if send_stdin {
