@@ -4,9 +4,9 @@
     {
       "id": "cli-antigravity",
       "name": "Antigravity CLI",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "author": "jezoock",
-      "description": "Exécute les traitements IA via Antigravity CLI en local sans passer par une API.",
+      "description": "Exécute les traitements IA via Antigravity CLI (`agy`) en local sans passer par une API.",
       "category": "llm_cli",
       "manifest_url": "https://raw.githubusercontent.com/jezoock/voice2Notes/main/plugins/cli-antigravity/plugin.json"
     },
