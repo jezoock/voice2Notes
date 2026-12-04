@@ -46,3 +46,11 @@ pub(crate) async fn speak_text<R: Runtime>(
 ) -> Result<AckResponse> {
     app.voice().speak_text(payload)
 }
+
+#[command]
+pub(crate) async fn install_apk<R: Runtime>(
+    app: AppHandle<R>,
+    payload: crate::models::InstallApkRequest,
+) -> Result<AckResponse> {
+    app.voice().install_apk(payload)
+}

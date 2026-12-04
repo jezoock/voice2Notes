@@ -23,6 +23,10 @@ export interface NativeStateEvent {
   audioFilePath: string | null;
 }
 
+export interface NativeAudioLevelEvent {
+  level: number;
+}
+
 export type AndroidShortcutTarget = 'assistant' | 'app_details';
 
 export async function getNativeRecorderStatus(): Promise<NativeRecorderStatus> {
@@ -80,9 +84,18 @@ export async function openAndroidShortcutSettings(target: AndroidShortcutTarget)
   return res.ok;
 }
 
+export async function installNativeApk(apkPath: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  const res = await invoke<{ ok: boolean }>('plugin:voice|install_apk', {
+    payload: { apkPath },
+  });
+  return res.ok;
+}
+
 export async function subscribeNativeVoiceEvents(handlers: {
   onUtterance: (event: NativeUtteranceEvent) => void;
   onStateChanged: (event: NativeStateEvent) => void;
+  onAudioLevel?: (event: NativeAudioLevelEvent) => void;
 }): Promise<PluginListener[]> {
   if (!isTauriRuntime()) return [];
   try {
@@ -96,7 +109,16 @@ export async function subscribeNativeVoiceEvents(handlers: {
       'recordingStateChanged',
       handlers.onStateChanged,
     );
-    return [l1, l2];
+    const list: PluginListener[] = [l1, l2];
+    if (handlers.onAudioLevel) {
+      const l3 = await addPluginListener<NativeAudioLevelEvent>(
+        'voice',
+        'audioLevel',
+        handlers.onAudioLevel,
+      );
+      list.push(l3);
+    }
+    return list;
   } catch (err) {
     console.warn('Écouteurs plugin voice natif indisponibles sur cette plateforme :', err);
     return [];

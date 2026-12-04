@@ -10,6 +10,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 interface VoiceEventListener {
     fun onUtterance(text: String, isFinal: Boolean)
     fun onRecordingStateChanged(listening: Boolean, audioFilePath: String?)
+    fun onAudioLevel(level: Float)
 }
 
 /**
@@ -57,6 +58,13 @@ object VoiceEventBus {
         }
         for (listener in listeners) {
             listener.onUtterance(clean, isFinal)
+        }
+    }
+
+    fun emitAudioLevel(level: Float) {
+        val clamped = level.coerceIn(0f, 1f)
+        for (listener in listeners) {
+            listener.onAudioLevel(clamped)
         }
     }
 

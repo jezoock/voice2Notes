@@ -8,6 +8,7 @@ import type {
   VaultEntry,
 } from '../types';
 import {
+  checkAppUpdate,
   getAppStatus,
   getConfig,
   getLlmUsage,
@@ -542,4 +543,16 @@ export async function bootstrapStore(): Promise<void> {
 
   notify();
   void refreshStatus();
+  void checkAppUpdate()
+    .then((u) => {
+      if (u.update_available) {
+        showToast(
+          `Mise à jour v${u.latest_version} disponible (Paramètres › Apparence & Voix)`,
+          'success',
+        );
+      }
+    })
+    .catch(() => {
+      // Vérification silencieuse : ignore si hors-ligne
+    });
 }

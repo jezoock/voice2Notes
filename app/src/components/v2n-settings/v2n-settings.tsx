@@ -1,6 +1,8 @@
 import { Component, Method, State, h } from '@stencil/core';
 import {
+  checkAppUpdate,
   dockerFreeLlmControl,
+  installAppUpdate,
   dockerFreeLlmInstall,
   dockerFreeLlmLogs,
   dockerFreeLlmStatus,
@@ -34,7 +36,7 @@ import {
   subscribeStore,
   type SharedAppState,
 } from '../../state/app-store';
-import { openAndroidShortcutSettings, type AndroidShortcutTarget } from '../../services/voice-native';
+import { installNativeApk, openAndroidShortcutSettings, type AndroidShortcutTarget } from '../../services/voice-native';
 import type {
   AppConfig,
   BackupTargetConfig,
@@ -44,6 +46,7 @@ import type {
   InstanceDiagnostic,
   LlmProbeReport,
   MultiSyncReport,
+  UpdateInfo,
 } from '../../types';
 
 type SettingsTab = 'storage' | 'sources' | 'voice-app';
@@ -165,6 +168,10 @@ export class V2nSettings {
   @State() busyStorageId: string | null = null;
   @State() storageResults: Record<string, { ok: boolean; text: string }> = {};
   @State() modelDraftBySource: Record<string, string> = {};
+  @State() updateInfo: UpdateInfo | null = null;
+  @State() checkingUpdate = false;
+  @State() installingUpdate = false;
+  @State() updateError: string | null = null;
 
   @State() dockerStatus: DockerFreeLlmStatus | null = null;
   @State() dockerLoading = false;
@@ -855,6 +862,57 @@ export class V2nSettings {
       };
     });
     showToast('Raccourci réinitialisé : Ctrl+Shift+Space (pense à enregistrer)');
+  }
+
+  @Method()
+  async checkForUpdates(): Promise<void> {
+    this.checkingUpdate = true;
+    this.updateError = null;
+    try {
+      const info = await checkAppUpdate();
+      this.updateInfo = info;
+      if (info.update_available) {
+        showToast(`Nouvelle version v${info.latest_version} disponible !`, 'success');
+      } else {
+        showToast(`Tu utilises déjà la dernière version (v${info.current_version})`);
+      }
+    } catch (err) {
+      this.updateError = String(err);
+      showToast(`Erreur vérification mise à jour : ${String(err)}`, 'error');
+    } finally {
+      this.checkingUpdate = false;
+    }
+  }
+
+  @Method()
+  async installUpdateNow(): Promise<void> {
+    const info = this.updateInfo;
+    if (!info || !info.asset_url || !info.asset_name) {
+      showToast('Aucun installeur disponible pour cette plateforme dans la release.', 'warning');
+      return;
+    }
+    const ok = await confirmAction({
+      title: `Installer la mise à jour v${info.latest_version} ?`,
+      message:
+        'La mise à jour s’installe en place sans supprimer tes notes ni tes paramètres.',
+      confirmLabel: 'Mettre à jour',
+    });
+    if (!ok) return;
+
+    this.installingUpdate = true;
+    this.updateError = null;
+    try {
+      const res = await installAppUpdate(info.asset_url, info.asset_name, info.sha256);
+      if (res.action === 'android_install_apk' && res.file_path) {
+        await installNativeApk(res.file_path);
+      }
+      showToast(res.message, 'success');
+    } catch (err) {
+      this.updateError = String(err);
+      showToast(`Erreur mise à jour : ${String(err)}`, 'error');
+    } finally {
+      this.installingUpdate = false;
+    }
   }
 
   @Method()
@@ -2158,6 +2216,91 @@ export class V2nSettings {
                   </div>
                 </ds-block>
               )}
+
+              <ds-block section class="v2n-card" label="Mises à jour de l'application">
+                <div class="v2n-stack">
+                  <div class="v2n-list-header">
+                    <div>
+                      <ds-title block>
+                        <h2>Mises à jour (Windows &amp; Android)</h2>
+                      </ds-title>
+                      <p class="v2n-muted">
+                        Version installée :{' '}
+                        <strong>v{this.shared.status?.version ?? '0.1.0'}</strong> — mise à jour en
+                        place sans réinstaller ni perdre tes notes.
+                      </p>
+                    </div>
+                    <ds-trigger
+                      target="#v2n-settings"
+                      action="checkForUpdates"
+                      type="button"
+                      mods="sm,stl-2"
+                      disabled={this.checkingUpdate || this.installingUpdate}
+                    >
+                      <ds-icon type="arrows-cw"></ds-icon>
+                      <span>
+                        {this.checkingUpdate ? 'Vérification…' : 'Vérifier les mises à jour'}
+                      </span>
+                    </ds-trigger>
+                  </div>
+
+                  {this.updateError && (
+                    <ds-alert
+                      dismissible
+                      type="error"
+                      heading="Mise à jour impossible"
+                      onAlertDismissed={() => {
+                        this.updateError = null;
+                      }}
+                    >
+                      {this.updateError}
+                    </ds-alert>
+                  )}
+
+                  {this.updateInfo && (
+                    <ds-alert
+                      dismissible
+                      type={this.updateInfo.update_available ? 'success' : 'info'}
+                      heading={
+                        this.updateInfo.update_available
+                          ? `Mise à jour v${this.updateInfo.latest_version} disponible`
+                          : `À jour (v${this.updateInfo.current_version})`
+                      }
+                      onAlertDismissed={() => {
+                        this.updateInfo = null;
+                      }}
+                    >
+                      <div class="v2n-stack">
+                        {this.updateInfo.release_notes && (
+                          <p class="v2n-muted">{this.updateInfo.release_notes}</p>
+                        )}
+                        {this.updateInfo.update_available && this.updateInfo.asset_url && (
+                          <div class="v2n-actions-row">
+                            <ds-trigger
+                              target="#v2n-settings"
+                              action="installUpdateNow"
+                              type="button"
+                              mods="sm,stl-1"
+                              disabled={this.installingUpdate}
+                            >
+                              <ds-icon type="down"></ds-icon>
+                              <span>
+                                {this.installingUpdate
+                                  ? 'Téléchargement & installation…'
+                                  : `Installer v${this.updateInfo.latest_version}${
+                                      this.updateInfo.asset_size
+                                        ? ` (${(this.updateInfo.asset_size / (1024 * 1024)).toFixed(1)} Mo)`
+                                        : ''
+                                    }`}
+                              </span>
+                            </ds-trigger>
+                          </div>
+                        )}
+                      </div>
+                    </ds-alert>
+                  )}
+                </div>
+              </ds-block>
             </div>
           </ds-panel>
         </ds-panel-group>

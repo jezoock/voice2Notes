@@ -44,6 +44,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::get_recorder_status,
             commands::open_shortcut_settings,
             commands::speak_text,
+            commands::install_apk,
         ])
         .setup(|app, api| {
             #[cfg(mobile)]

@@ -7,6 +7,7 @@ permissions = [
   "allow-get-recorder-status",
   "allow-open-shortcut-settings",
   "allow-speak-text",
+  "allow-install-apk",
   "allow-register-listener",
   "allow-remove-listener",
 ]
